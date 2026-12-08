@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Next.js / Build outputs
+.next/
+out/
+dist/
+build/
+*.tsbuildinfo
+next-env.d.ts
+
+# Environment variables
+.env
+.env*.local
+
+# Local media storage (uploaded source videos & extracted frames)
+storage/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

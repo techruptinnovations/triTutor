@@ -1,0 +1,899 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MemberRole {
+  platform_admin
+  admin
+  instructor
+  student
+}
+
+enum VideoStatus {
+  pending_upload
+  uploaded
+  verified
+  processing
+  ready
+  failed
+  deleted
+}
+
+enum JobStatus {
+  queued
+  inspecting
+  extracting_audio
+  transcribing
+  detecting_scenes
+  extracting_frames
+  analyzing_frames
+  extracting_knowledge
+  completed
+  failed
+}
+
+enum ReviewStatus {
+  pending
+  approved
+  rejected
+  needs_correction
+}
+
+enum TopicStatus {
+  draft
+  in_review
+  published
+  archived
+}
+
+enum TutorMode {
+  voice
+  text
+  voice_and_text
+}
+
+enum SessionStatus {
+  active
+  paused
+  reconnecting
+  ended
+}
+
+enum LessonPhase {
+  hook
+  concept
+  example_1
+  example_2
+  practice
+  misconception
+  recap
+}
+
+enum VoiceState {
+  idle
+  connecting
+  listening
+  processing
+  speaking
+  interrupted
+  reconnecting
+  ended
+  failed
+}
+
+enum EscalationStatus {
+  open
+  assigned
+  answered
+  promoted_to_knowledge
+  closed
+}
+
+model Organization {
+  id           String               @id @default(uuid())
+  name         String
+  slug         String               @unique
+  settings     Json                 @default("{}")
+  isActive     Boolean              @default(true)
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+  members      OrganizationMember[]
+  sourceVideos SourceVideo[]
+  topics       Topic[]
+  knowledge    KnowledgeRecord[]
+  lessons      Lesson[]
+  enrollments  Enrollment[]
+  sessions     TutorSession[]
+  questions    TeacherQuestion[]
+  auditLogs    AuditLog[]
+  usageRecords UsageRecord[]
+}
+
+model User {
+  id             String               @id @default(uuid())
+  email          String               @unique
+  passwordHash   String
+  firstName      String
+  lastName       String
+  isActive       Boolean              @default(true)
+  lastLoginAt    DateTime?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+  memberships    OrganizationMember[]
+  studentProfile StudentProfile?
+  preferences    StudentPreference?
+  resetTokens    PasswordResetToken[]
+  enrollments    Enrollment[]
+  progress       StudentProgress[]
+  tutorSessions  TutorSession[]
+  voiceSessions  VoiceSession[]
+  notifications  Notification[]
+}
+
+model OrganizationMember {
+  id             String       @id @default(uuid())
+  organizationId String
+  userId         String
+  role           MemberRole   @default(student)
+  isActive       Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId, organizationId])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String
+  email     String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model SourceVideo {
+  id               String               @id @default(uuid())
+  organizationId   String
+  uploadedById     String
+  topicId          String?
+  title            String
+  description      String?
+  subject          String
+  softwareDomain   String?
+  language         String               @default("en")
+  difficulty       String               @default("beginner")
+  tags             String[]             @default([])
+  originalFilename String
+  mimeType         String
+  sizeBytes        BigInt
+  durationSeconds  Float?
+  width            Int?
+  height           Int?
+  fps              Float?
+  videoCodec       String?
+  audioCodec       String?
+  storageBucket    String
+  storageKey       String               @unique
+  status           VideoStatus          @default(pending_upload)
+  metadata         Json                 @default("{}")
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  deletedAt        DateTime?
+  organization     Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  jobs             VideoProcessingJob[]
+  transcripts      Transcript[]
+  segments         TranscriptSegment[]
+  scenes           VideoScene[]
+  frames           ExtractedFrame[]
+  knowledge        KnowledgeRecord[]
+
+  @@index([organizationId, status])
+}
+
+model VideoProcessingJob {
+  id              String      @id @default(uuid())
+  organizationId  String
+  sourceVideoId   String
+  triggeredById   String
+  idempotencyKey  String
+  queueJobId      String?
+  status          JobStatus   @default(queued)
+  currentStep     String      @default("queued")
+  progressPercent Int         @default(0)
+  attempts        Int         @default(0)
+  maxAttempts     Int         @default(3)
+  lastError       String?
+  metrics         Json        @default("{}")
+  startedAt       DateTime?
+  completedAt     DateTime?
+  failedAt        DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  sourceVideo     SourceVideo @relation(fields: [sourceVideoId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceVideoId, idempotencyKey])
+  @@index([organizationId, status])
+}
+
+model Transcript {
+  id            String              @id @default(uuid())
+  sourceVideoId String
+  language      String              @default("en")
+  fullText      String
+  provider      String
+  model         String
+  createdAt     DateTime            @default(now())
+  sourceVideo   SourceVideo         @relation(fields: [sourceVideoId], references: [id], onDelete: Cascade)
+  segments      TranscriptSegment[]
+}
+
+model TranscriptSegment {
+  id            String      @id @default(uuid())
+  sourceVideoId String
+  transcriptId  String
+  segmentIndex  Int
+  startMs       Int
+  endMs         Int
+  text          String
+  speakerLabel  String?
+  language      String?
+  confidence    Float?
+  words         Json        @default("[]")
+  sourceVideo   SourceVideo @relation(fields: [sourceVideoId], references: [id], onDelete: Cascade)
+  transcript    Transcript  @relation(fields: [transcriptId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceVideoId, segmentIndex])
+  @@index([sourceVideoId, startMs])
+}
+
+model VideoScene {
+  id            String           @id @default(uuid())
+  sourceVideoId String
+  sceneIndex    Int
+  startMs       Int
+  endMs         Int
+  sceneScore    Float?
+  summary       String?
+  sourceVideo   SourceVideo      @relation(fields: [sourceVideoId], references: [id], onDelete: Cascade)
+  frames        ExtractedFrame[]
+
+  @@unique([sourceVideoId, sceneIndex])
+}
+
+model ExtractedFrame {
+  id              String      @id @default(uuid())
+  organizationId  String
+  sourceVideoId   String
+  sceneId         String?
+  frameIndex      Int
+  timestampMs     Int
+  selectionReason String
+  storageBucket   String
+  storageKey      String
+  width           Int?
+  height          Int?
+  ocrText         String      @default("")
+  visionSummary   String      @default("")
+  detectedSoftware String?
+  uiElements      Json        @default("[]")
+  parameters      Json        @default("[]")
+  isApprovedForStudent Boolean @default(false)
+  createdAt       DateTime    @default(now())
+  sourceVideo     SourceVideo @relation(fields: [sourceVideoId], references: [id], onDelete: Cascade)
+  scene           VideoScene? @relation(fields: [sceneId], references: [id], onDelete: SetNull)
+
+  @@unique([sourceVideoId, frameIndex])
+  @@index([sourceVideoId, timestampMs])
+}
+
+model Topic {
+  id                   String        @id @default(uuid())
+  organizationId       String
+  createdById          String
+  title                String
+  slug                 String
+  description          String        @default("")
+  subject              String
+  difficulty           String        @default("beginner")
+  estimatedDurationMin Int           @default(20)
+  supportedLanguages   String[]      @default(["en"])
+  learningObjectives   Json          @default("[]")
+  prerequisites        Json          @default("[]")
+  tutorConfig          Json          @default("{}")
+  status               TopicStatus   @default(draft)
+  isAiSuggested        Boolean       @default(false)
+  publishedAt          DateTime?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  organization         Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  subtopics            Subtopic[]
+  lessons              Lesson[]
+  enrollments          Enrollment[]
+  sessions             TutorSession[]
+  subKnowledge         KnowledgeRecord[]
+
+  @@unique([organizationId, slug])
+  @@index([organizationId, status])
+}
+
+model Subtopic {
+  id            String            @id @default(uuid())
+  topicId       String
+  title         String
+  description   String?
+  sequenceOrder Int               @default(1)
+  topic         Topic             @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  lessons       Lesson[]
+  knowledge     KnowledgeRecord[]
+}
+
+model KnowledgeRecord {
+  id                   String               @id @default(uuid())
+  organizationId       String
+  topicId              String?
+  subtopicId           String?
+  sourceVideoId        String
+  knowledgeType        String
+  title                String
+  subtopicLabel        String?
+  explanation          String
+  content              String
+  softwareName         String?
+  softwareVersion      String?
+  toolName             String?
+  menuPath             String?
+  keyboardShortcut     String?
+  parameterNames       String[]             @default([])
+  parameterValues      Json                 @default("[]")
+  relatedConcepts      String[]             @default([])
+  expectedOutcome      String?
+  prerequisites        Json                 @default("[]")
+  warnings             Json                 @default("[]")
+  examples             Json                 @default("[]")
+  tags                 String[]             @default([])
+  sourceStartMs        Int                  @default(0)
+  sourceEndMs          Int                  @default(0)
+  uncertainFields      String[]             @default([])
+  conflictFlag         Boolean              @default(false)
+  conflictNote         String?
+  extractionModel      String
+  extractionConfidence Float                @default(0.8)
+  reviewStatus         ReviewStatus         @default(pending)
+  reviewNotes          String?
+  version              Int                  @default(1)
+  approvedById         String?
+  approvedAt           DateTime?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+  organization         Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  topic                Topic?               @relation(fields: [topicId], references: [id], onDelete: SetNull)
+  subtopic             Subtopic?            @relation(fields: [subtopicId], references: [id], onDelete: SetNull)
+  sourceVideo          SourceVideo          @relation(fields: [sourceVideoId], references: [id], onDelete: Cascade)
+  steps                KnowledgeStep[]
+  evidence             KnowledgeEvidence[]
+  embedding            KnowledgeEmbedding?
+  reviews              KnowledgeReview[]
+  versions             KnowledgeVersion[]
+  lessonLinks          LessonKnowledgeLink[]
+
+  @@index([organizationId, reviewStatus])
+  @@index([topicId, reviewStatus])
+}
+
+model KnowledgeStep {
+  id                String          @id @default(uuid())
+  knowledgeRecordId String
+  stepNumber        Int
+  instruction       String
+  toolName          String?
+  menuPath          String?
+  shortcut          String?
+  parameterSummary  String?
+  startMs           Int             @default(0)
+  endMs             Int             @default(0)
+  frameId           String?
+  knowledgeRecord   KnowledgeRecord @relation(fields: [knowledgeRecordId], references: [id], onDelete: Cascade)
+
+  @@unique([knowledgeRecordId, stepNumber])
+}
+
+model KnowledgeEvidence {
+  id                  String          @id @default(uuid())
+  knowledgeRecordId   String
+  sourceVideoId       String
+  evidenceType        String
+  startMs             Int             @default(0)
+  endMs               Int             @default(0)
+  transcriptSegmentId String?
+  extractedFrameId    String?
+  quoteText           String?
+  confidence          Float           @default(0.85)
+  knowledgeRecord     KnowledgeRecord @relation(fields: [knowledgeRecordId], references: [id], onDelete: Cascade)
+}
+
+model KnowledgeEmbedding {
+  id                String                      @id @default(uuid())
+  organizationId    String
+  knowledgeRecordId String                      @unique
+  embeddingModel    String
+  embeddingText     String
+  embedding         Unsupported("vector(1536)")?
+  reviewStatus      ReviewStatus                @default(pending)
+  updatedAt         DateTime                    @updatedAt
+  knowledgeRecord   KnowledgeRecord             @relation(fields: [knowledgeRecordId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, reviewStatus])
+}
+
+model KnowledgeReview {
+  id                String          @id @default(uuid())
+  knowledgeRecordId String
+  reviewerId        String
+  decision          ReviewStatus
+  notes             String?
+  version           Int
+  createdAt         DateTime        @default(now())
+  knowledgeRecord   KnowledgeRecord @relation(fields: [knowledgeRecordId], references: [id], onDelete: Cascade)
+}
+
+model KnowledgeVersion {
+  id                String          @id @default(uuid())
+  knowledgeRecordId String
+  version           Int
+  editedById        String?
+  changeSummary     String?
+  snapshot          Json
+  createdAt         DateTime        @default(now())
+  knowledgeRecord   KnowledgeRecord @relation(fields: [knowledgeRecordId], references: [id], onDelete: Cascade)
+
+  @@unique([knowledgeRecordId, version])
+}
+
+model Lesson {
+  id                   String                @id @default(uuid())
+  organizationId       String
+  topicId              String
+  subtopicId           String?
+  title                String
+  description          String                @default("")
+  difficulty           String                @default("beginner")
+  estimatedDurationMin Int                   @default(15)
+  supportedLanguages   String[]              @default(["en"])
+  sequenceOrder        Int                   @default(1)
+  isPublished          Boolean               @default(false)
+  publishedAt          DateTime?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  organization         Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  topic                Topic                 @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  subtopic             Subtopic?             @relation(fields: [subtopicId], references: [id], onDelete: SetNull)
+  objectives           LessonObjective[]
+  knowledgeLinks       LessonKnowledgeLink[]
+  outlines             LessonOutline[]
+  examples             LessonExample[]
+  exercises            LessonExercise[]
+  assessments          Assessment[]
+  progress             StudentProgress[]
+  sessions             TutorSession[]
+}
+
+model LessonObjective {
+  id            String @id @default(uuid())
+  lessonId      String
+  title         String
+  description   String?
+  sequenceOrder Int    @default(1)
+  lesson        Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+}
+
+model LessonKnowledgeLink {
+  id                String          @id @default(uuid())
+  lessonId          String
+  knowledgeRecordId String
+  sequenceOrder     Int             @default(1)
+  role              String          @default("primary")
+  lesson            Lesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  knowledgeRecord   KnowledgeRecord @relation(fields: [knowledgeRecordId], references: [id], onDelete: Cascade)
+
+  @@unique([lessonId, knowledgeRecordId])
+}
+
+model LessonOutline {
+  id            String      @id @default(uuid())
+  lessonId      String
+  phase         LessonPhase
+  title         String
+  promptSummary String
+  sequenceOrder Int         @default(1)
+  lesson        Lesson      @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+}
+
+model LessonExample {
+  id                String  @id @default(uuid())
+  lessonId          String
+  title             String
+  explanation       String
+  visualType        String  @default("software_illustration")
+  visualSpec        Json    @default("{}")
+  knowledgeRecordId String?
+  extractedFrameId  String?
+  sequenceOrder     Int     @default(1)
+  lesson            Lesson  @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+}
+
+model LessonExercise {
+  id                String  @id @default(uuid())
+  lessonId          String
+  questionType      String  @default("short_answer")
+  prompt            String
+  options           Json    @default("[]")
+  expectedAnswer    String
+  rubric            Json    @default("{}")
+  hint              String?
+  knowledgeRecordId String?
+  sequenceOrder     Int     @default(1)
+  lesson            Lesson  @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+}
+
+model StudentProfile {
+  id              String   @id @default(uuid())
+  userId          String   @unique
+  learningGoals   String?
+  currentLevel    String   @default("beginner")
+  totalStudyMins  Int      @default(0)
+  completedTopics Int      @default(0)
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model StudentPreference {
+  id                   String    @id @default(uuid())
+  userId               String    @unique
+  pace                 String    @default("normal")
+  voiceName            String    @default("alloy")
+  language             String    @default("en")
+  teachingStyle        String    @default("balanced")
+  interactionMode      TutorMode @default(voice_and_text)
+  explanationFocus     String    @default("more_examples")
+  updatedAt            DateTime  @updatedAt
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Enrollment {
+  id             String       @id @default(uuid())
+  organizationId String
+  topicId        String
+  userId         String
+  status         String       @default("active")
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  topic          Topic        @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([topicId, userId])
+}
+
+model StudentProgress {
+  id              String    @id @default(uuid())
+  organizationId  String
+  userId          String
+  topicId         String
+  lessonId        String
+  status          String    @default("not_started")
+  percentComplete Int       @default(0)
+  currentPhase    LessonPhase @default(hook)
+  currentStep     Int       @default(1)
+  lastSessionId   String?
+  completedAt     DateTime?
+  updatedAt       DateTime  @updatedAt
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson          Lesson    @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, lessonId])
+}
+
+model TutorSession {
+  id              String             @id @default(uuid())
+  organizationId  String
+  studentId       String
+  topicId         String
+  lessonId        String?
+  mode            TutorMode          @default(voice_and_text)
+  language        String             @default("en")
+  pace            String             @default("normal")
+  teachingStyle   String             @default("balanced")
+  status          SessionStatus      @default(active)
+  startedAt       DateTime           @default(now())
+  pausedAt        DateTime?
+  endedAt         DateTime?
+  lastActiveAt    DateTime           @default(now())
+  organization    Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  student         User               @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  topic           Topic              @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  lesson          Lesson?            @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+  state           TutorSessionState?
+  messages        TutorMessage[]
+  turns           TutorTurn[]
+  retrievalLogs   TutorRetrievalLog[]
+  modelUsages     TutorModelUsage[]
+  voiceSessions   VoiceSession[]
+  whiteboardState WhiteboardState?
+  whiteboardEvents WhiteboardEvent[]
+
+  @@index([organizationId, studentId, lastActiveAt])
+}
+
+model TutorSessionState {
+  id                  String       @id @default(uuid())
+  sessionId           String       @unique
+  currentPhase        LessonPhase  @default(hook)
+  currentStep         Int          @default(1)
+  totalSteps          Int          @default(6)
+  completedSteps      Int[]        @default([])
+  adaptationLevel     String       @default("standard")
+  comprehensionScore  Float        @default(0.5)
+  activeKnowledgeIds  String[]     @default([])
+  contextSummary      String?
+  updatedAt           DateTime     @updatedAt
+  session             TutorSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+}
+
+model TutorMessage {
+  id              String       @id @default(uuid())
+  sessionId       String
+  role            String
+  content         String
+  evidenceRefs    Json         @default("[]")
+  abstained       Boolean      @default(false)
+  createdAt       DateTime     @default(now())
+  session         TutorSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
+}
+
+model TutorTurn {
+  id                 String       @id @default(uuid())
+  sessionId          String
+  turnNumber         Int
+  studentInput       String
+  inputMode          String       @default("text")
+  intent             String
+  sufficientEvidence Boolean      @default(true)
+  interrupted        Boolean      @default(false)
+  tutorSpeech        String
+  latencyMs          Int          @default(0)
+  createdAt          DateTime     @default(now())
+  session            TutorSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+}
+
+model TutorRetrievalLog {
+  id                    String       @id @default(uuid())
+  sessionId             String
+  organizationId        String
+  topicId               String
+  query                 String
+  retrievedKnowledgeIds String[]     @default([])
+  topScore              Float        @default(0)
+  sufficient            Boolean      @default(false)
+  latencyMs             Int          @default(0)
+  createdAt             DateTime     @default(now())
+  session               TutorSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+}
+
+model TutorModelUsage {
+  id               String       @id @default(uuid())
+  sessionId        String?
+  organizationId   String
+  taskType         String
+  provider         String
+  model            String
+  inputTokens      Int          @default(0)
+  outputTokens     Int          @default(0)
+  audioSeconds     Float        @default(0)
+  estimatedCostUsd Float        @default(0)
+  latencyMs        Int          @default(0)
+  createdAt        DateTime     @default(now())
+  session          TutorSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+}
+
+model VoiceSession {
+  id                   String       @id @default(uuid())
+  organizationId       String
+  tutorSessionId       String
+  studentId            String
+  provider             String       @default("openai_realtime")
+  voiceName            String       @default("alloy")
+  language             String       @default("en")
+  speed                Float        @default(1.0)
+  state                VoiceState   @default(idle)
+  audioDurationSeconds Float        @default(0)
+  startedAt            DateTime?
+  endedAt              DateTime?
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+  tutorSession         TutorSession @relation(fields: [tutorSessionId], references: [id], onDelete: Cascade)
+  student              User         @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  events               VoiceEvent[]
+}
+
+model VoiceEvent {
+  id             String       @id @default(uuid())
+  voiceSessionId String
+  eventType      String
+  payload        Json         @default("{}")
+  createdAt      DateTime     @default(now())
+  voiceSession   VoiceSession @relation(fields: [voiceSessionId], references: [id], onDelete: Cascade)
+}
+
+model WhiteboardState {
+  sessionId          String       @id
+  lastSequenceNumber Int          @default(0)
+  snapshot           Json         @default("{}")
+  updatedAt          DateTime     @updatedAt
+  session            TutorSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+}
+
+model WhiteboardEvent {
+  id             String       @id @default(uuid())
+  sessionId      String
+  sequenceNumber Int
+  schemaVersion  String       @default("1.0")
+  eventType      String
+  payload        Json
+  createdAt      DateTime     @default(now())
+  session        TutorSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, sequenceNumber])
+  @@index([sessionId, sequenceNumber])
+}
+
+model VisualAsset {
+  id                String   @id @default(uuid())
+  organizationId    String
+  knowledgeRecordId String?
+  assetType         String
+  title             String
+  spec              Json
+  isSourceFrame     Boolean  @default(false)
+  createdAt         DateTime @default(now())
+}
+
+model Assessment {
+  id           String               @id @default(uuid())
+  organizationId String
+  lessonId     String
+  title        String
+  passingScore Int                  @default(70)
+  createdAt    DateTime             @default(now())
+  lesson       Lesson               @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  questions    AssessmentQuestion[]
+  attempts     AssessmentAttempt[]
+}
+
+model AssessmentQuestion {
+  id                String   @id @default(uuid())
+  assessmentId      String
+  knowledgeRecordId String?
+  objectiveLabel    String?
+  questionType      String
+  prompt            String
+  options           Json     @default("[]")
+  expectedAnswer    String
+  rubric            Json     @default("{}")
+  hint              String?
+  sequenceOrder     Int      @default(1)
+  assessment        Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+}
+
+model AssessmentAttempt {
+  id           String              @id @default(uuid())
+  assessmentId String
+  studentId    String
+  sessionId    String?
+  status       String              @default("in_progress")
+  score        Float?
+  passed       Boolean?
+  startedAt    DateTime            @default(now())
+  submittedAt  DateTime?
+  assessment   Assessment          @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  answers      AssessmentAnswer[]
+  feedback     AssessmentFeedback[]
+}
+
+model AssessmentAnswer {
+  id                String            @id @default(uuid())
+  attemptId         String
+  questionId        String
+  studentResponse   String
+  isCorrect         Boolean           @default(false)
+  score             Float             @default(0)
+  citedKnowledgeIds String[]          @default([])
+  createdAt         DateTime          @default(now())
+  attempt           AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@unique([attemptId, questionId])
+}
+
+model AssessmentFeedback {
+  id          String            @id @default(uuid())
+  attemptId   String
+  questionId  String
+  feedback    String
+  hint        String?
+  createdAt   DateTime          @default(now())
+  attempt     AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+}
+
+model TeacherQuestion {
+  id                    String            @id @default(uuid())
+  organizationId        String
+  studentId             String
+  topicId               String
+  sessionId             String?
+  question              String
+  abstentionReason      String
+  retrievedKnowledgeIds String[]          @default([])
+  status                EscalationStatus  @default(open)
+  assignedInstructorId  String?
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+  organization          Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  responses             TeacherResponse[]
+}
+
+model TeacherResponse {
+  id                  String          @id @default(uuid())
+  teacherQuestionId   String
+  instructorId        String
+  answer              String
+  promotedKnowledgeId String?
+  createdAt           DateTime        @default(now())
+  question            TeacherQuestion @relation(fields: [teacherQuestionId], references: [id], onDelete: Cascade)
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  type      String
+  title     String
+  body      String
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id             String       @id @default(uuid())
+  organizationId String
+  actorUserId    String?
+  action         String
+  resourceType   String
+  resourceId     String?
+  status         String       @default("success")
+  metadata       Json         @default("{}")
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+}
+
+model UsageRecord {
+  id             String       @id @default(uuid())
+  organizationId String
+  userId         String?
+  category       String
+  quantity       Float
+  unit           String
+  estimatedCost  Float        @default(0)
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}

@@ -1,0 +1,38 @@
+# FRAMEWISE — Real-Time Voice-First AI Tutoring Platform
+
+Framewise turns private instructor recordings into structured, reviewed educational knowledge and teaches students interactively using real-time voice, a schema-validated teaching whiteboard, guided checks, and teacher escalation.
+
+## Architecture
+- **Web & API (`server.ts`, Next.js App Router):** Admin Portal (`/admin/*`), Student Portal (`/learn/*`), REST APIs (`/api/*`), and real-time classroom WebSocket (`/ws/classroom`).
+- **Voice Transport:** WebRTC OpenAI Realtime ephemeral token credentials (`POST /api/voice/sessions/[id]/credentials`) with automatic fallback to Whisper STT + OpenAI TTS MP3 (`/api/voice/sessions/[id]/audio-turn`) and browser speech controls.
+- **Worker (`worker/index.ts`):** Standalone BullMQ worker running FFprobe media inspection, FFmpeg audio extraction, Whisper timestamped transcription, FFmpeg scene-change frame sampling, Vision AI analysis, multimodal knowledge extraction, and `pgvector` embeddings.
+- **Security:** Students never access source video endpoints or raw files. Only `approved` knowledge within the student's organization/topic scope is retrieved via `pgvector` + PostgreSQL FTS.
+
+## Quick Start (Local Development)
+
+1. Copy environment variables:
+   ```bash
+   cp .env.example .env
+   ```
+2. Start PostgreSQL (`pgvector`) + Redis:
+   ```bash
+   docker compose up -d postgres redis
+   ```
+3. Push schema, generate Prisma client, and seed demo users:
+   ```bash
+   npm run db:generate
+   npm run db:push
+   npm run db:seed
+   ```
+4. Run Web + WebSocket server and Worker in two terminals:
+   ```bash
+   npm run dev
+   npm run worker
+   ```
+5. Run checks & production build:
+   ```bash
+   npm run typecheck
+   npm run lint
+   npm test
+   npm run build
+   ```
