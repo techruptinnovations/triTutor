@@ -162,7 +162,7 @@ export async function processVideoJob(jobId: string) {
   if (!job) throw new UnrecoverableError(`Job not found: ${jobId}`);
 
   const storage = getPrivateStorage();
-  const tmpDir = path.join(os.tmpdir(), `framewise-ingest-${job.id}`);
+  const tmpDir = path.join(os.tmpdir(), `tritutor-ingest-${job.id}`);
   fs.mkdirSync(tmpDir, { recursive: true });
   const ext = path.extname(job.sourceVideo.originalFilename) || ".mp4";
   const localVideoPath = path.join(tmpDir, `source${ext}`);

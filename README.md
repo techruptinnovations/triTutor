@@ -1,6 +1,6 @@
-# FRAMEWISE — Real-Time Voice-First AI Tutoring Platform
+# TRI Tutor — Real-Time Voice-First AI Tutoring Platform
 
-Framewise turns private instructor recordings into structured, reviewed educational knowledge and teaches students interactively using real-time voice, a schema-validated teaching whiteboard, guided checks, and teacher escalation.
+TRI Tutor turns private instructor recordings into structured, reviewed educational knowledge and teaches students interactively using real-time voice, a schema-validated teaching whiteboard, guided checks, and teacher escalation.
 
 ## Architecture
 - **Web & API (`server.ts`, Next.js App Router):** Admin Portal (`/admin/*`), Student Portal (`/learn/*`), REST APIs (`/api/*`), and real-time classroom WebSocket (`/ws/classroom`).

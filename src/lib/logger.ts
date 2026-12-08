@@ -14,7 +14,7 @@ export const logger = {
       JSON.stringify({
         ts: new Date().toISOString(),
         level: "info",
-        service: "framewise",
+        service: "tritutor",
         event,
         ...(meta ? sanitize(meta) : {})
       })
@@ -25,7 +25,7 @@ export const logger = {
       JSON.stringify({
         ts: new Date().toISOString(),
         level: "warn",
-        service: "framewise",
+        service: "tritutor",
         event,
         ...(meta ? sanitize(meta) : {})
       })
@@ -36,7 +36,7 @@ export const logger = {
       JSON.stringify({
         ts: new Date().toISOString(),
         level: "error",
-        service: "framewise",
+        service: "tritutor",
         event,
         ...(meta ? sanitize(meta) : {})
       })

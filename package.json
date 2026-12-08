@@ -1,8 +1,8 @@
 {
-  "name": "framewise",
+  "name": "tritutor",
   "version": "1.0.0",
   "private": true,
-  "description": "FRAMEWISE — Real-Time Voice-First, Knowledge-Grounded AI Tutoring Platform",
+  "description": "TRI Tutor — Real-Time Voice-First, Knowledge-Grounded AI Tutoring Platform",
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:next": "next dev -p 3000",

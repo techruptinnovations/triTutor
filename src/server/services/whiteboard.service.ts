@@ -8,7 +8,7 @@ import {
   VisualEventSchema
 } from "@/shared/visualContract";
 
-export const BOARD_EVENTS_REDIS_CHANNEL = "framewise:board_events";
+export const BOARD_EVENTS_REDIS_CHANNEL = "tritutor:board_events";
 
 export interface BoardBlockSnapshot {
   blockId: string;
@@ -25,16 +25,16 @@ export interface WhiteboardSnapshot {
 type BoardBroadcastListener = (sessionId: string, events: PersistedVisualEvent[]) => void;
 
 const globalListeners = globalThis as unknown as {
-  framewiseBoardListeners?: Set<BoardBroadcastListener>;
+  tritutorBoardListeners?: Set<BoardBroadcastListener>;
 };
 
 export function registerBoardBroadcastListener(listener: BoardBroadcastListener): () => void {
-  if (!globalListeners.framewiseBoardListeners) {
-    globalListeners.framewiseBoardListeners = new Set();
+  if (!globalListeners.tritutorBoardListeners) {
+    globalListeners.tritutorBoardListeners = new Set();
   }
-  globalListeners.framewiseBoardListeners.add(listener);
+  globalListeners.tritutorBoardListeners.add(listener);
   return () => {
-    globalListeners.framewiseBoardListeners?.delete(listener);
+    globalListeners.tritutorBoardListeners?.delete(listener);
   };
 }
 
@@ -124,7 +124,7 @@ export const whiteboardService = {
       return inserted;
     });
 
-    globalListeners.framewiseBoardListeners?.forEach((fn) => fn(sessionId, persisted));
+    globalListeners.tritutorBoardListeners?.forEach((fn) => fn(sessionId, persisted));
     getRedis()
       .publish(BOARD_EVENTS_REDIS_CHANNEL, JSON.stringify({ sessionId, events: persisted }))
       .catch(() => undefined);

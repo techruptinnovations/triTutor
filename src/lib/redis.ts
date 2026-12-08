@@ -4,8 +4,8 @@ import { ServiceUnavailableError } from "../server/errors";
 import { env } from "./env";
 
 const globalForRedis = globalThis as unknown as {
-  framewiseRedis?: IORedis;
-  framewiseIngestionQueue?: Queue;
+  tritutorRedis?: IORedis;
+  tritutorIngestionQueue?: Queue;
 };
 
 export function getRedisConnectionOptions() {
@@ -20,16 +20,16 @@ export function getRedisConnectionOptions() {
 }
 
 export function getRedis(): IORedis {
-  if (!globalForRedis.framewiseRedis) {
+  if (!globalForRedis.tritutorRedis) {
     const client = new IORedis(env.redisUrl, {
       maxRetriesPerRequest: null,
       lazyConnect: true,
       retryStrategy: (times) => (times <= 3 ? times * 500 : null)
     });
     client.on("error", () => undefined);
-    globalForRedis.framewiseRedis = client;
+    globalForRedis.tritutorRedis = client;
   }
-  return globalForRedis.framewiseRedis;
+  return globalForRedis.tritutorRedis;
 }
 
 export async function assertIngestionRedisReachable(timeoutMs = 3000): Promise<void> {
@@ -56,8 +56,8 @@ export async function assertIngestionRedisReachable(timeoutMs = 3000): Promise<v
 }
 
 export function getIngestionQueue(): Queue {
-  if (!globalForRedis.framewiseIngestionQueue) {
-    globalForRedis.framewiseIngestionQueue = new Queue(env.media.queueName, {
+  if (!globalForRedis.tritutorIngestionQueue) {
+    globalForRedis.tritutorIngestionQueue = new Queue(env.media.queueName, {
       connection: getRedisConnectionOptions(),
       defaultJobOptions: {
         attempts: 3,
@@ -67,5 +67,5 @@ export function getIngestionQueue(): Queue {
       }
     });
   }
-  return globalForRedis.framewiseIngestionQueue;
+  return globalForRedis.tritutorIngestionQueue;
 }

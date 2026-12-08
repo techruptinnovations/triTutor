@@ -28,7 +28,7 @@ interface WsClientMsg {
 
 const server = http.createServer((_req, res) => {
   res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ ok: true, service: "framewise-ws" }));
+  res.end(JSON.stringify({ ok: true, service: "tritutor-ws" }));
 });
 
 const wss = new WebSocketServer({ server, path: "/ws/classroom" });
@@ -194,5 +194,5 @@ wss.on("connection", async (ws, req) => {
 });
 
 server.listen(wsPort, () => {
-  logger.info("framewise.ws_listening", { url: `ws://localhost:${wsPort}/ws/classroom` });
+  logger.info("tritutor.ws_listening", { url: `ws://localhost:${wsPort}/ws/classroom` });
 });

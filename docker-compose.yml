@@ -4,11 +4,11 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: framewise
+      POSTGRES_DB: tritutor
     ports:
       - "5432:5432"
     volumes:
-      - framewise_pgdata:/var/lib/postgresql/data
+      - tritutor_pgdata:/var/lib/postgresql/data
       - ./prisma/migrations/0000_extensions/migration.sql:/docker-entrypoint-initdb.d/01-pgvector.sql
 
   redis:
@@ -26,7 +26,7 @@ services:
     env_file:
       - .env.example
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/framewise?schema=public
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/tritutor?schema=public
       REDIS_URL: redis://redis:6379
     depends_on:
       - postgres
@@ -39,11 +39,11 @@ services:
     env_file:
       - .env.example
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/framewise?schema=public
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/tritutor?schema=public
       REDIS_URL: redis://redis:6379
     depends_on:
       - postgres
       - redis
 
 volumes:
-  framewise_pgdata:
+  tritutor_pgdata:

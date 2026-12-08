@@ -17,7 +17,7 @@ import {
 import { getPrivateStorage, verifyLocalSignature } from "@/server/storage";
 import { TeachingResponseSchema, VisualEventSchema } from "@/shared/visualContract";
 
-describe("Framewise Security & Auth", () => {
+describe("TRI Tutor Security & Auth", () => {
   it("hashes passwords and verifies signed session JWT claims", async () => {
     const hash = await hashPassword("StrongPass123!");
     expect(await verifyPassword("StrongPass123!", hash)).toBe(true);
@@ -27,7 +27,7 @@ describe("Framewise Security & Auth", () => {
       userId: "user-1",
       organizationId: "org-1",
       role: "student",
-      email: "sam@framewise.local"
+      email: "sam@tritutor.local"
     });
     const claims = await verifySessionToken(token);
     expect(claims.role).toBe("student");

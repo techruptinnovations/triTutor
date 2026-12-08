@@ -17,7 +17,7 @@ export interface AuthPrincipal {
   lastName: string;
 }
 
-export const SESSION_COOKIE_NAME = "framewise_session";
+export const SESSION_COOKIE_NAME = "tritutor_session";
 
 function getSecretKey() {
   return new TextEncoder().encode(env.authSecret);

@@ -11,7 +11,7 @@ export async function GET() {
     dbHealthy = false;
   }
   return jsonOk({
-    service: "framewise",
+    service: "tritutor",
     status: dbHealthy ? "healthy" : "degraded",
     database: dbHealthy,
     providers: aiAdapters.isConfigured(),

@@ -7,18 +7,18 @@ export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   databaseUrl:
     process.env.DATABASE_URL ||
-    "postgresql://postgres:postgres@localhost:5432/framewise?schema=public",
+    "postgresql://postgres:postgres@localhost:5432/tritutor?schema=public",
   redisUrl: process.env.REDIS_URL || "redis://localhost:6379",
   authSecret:
     process.env.AUTH_SECRET ||
-    "framewise-dev-only-secret-change-in-production-32chars-minimum",
+    "tritutor-dev-only-secret-change-in-production-32chars-minimum",
   authTokenTtlSeconds: Number(process.env.AUTH_TOKEN_TTL_SECONDS || 86400),
   appUrl: process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000",
   wsUrl: process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:3001/ws/classroom",
   storage: {
     provider: (process.env.STORAGE_PROVIDER || "local") as "s3" | "local",
     region: process.env.AWS_REGION || "us-east-1",
-    bucket: process.env.AWS_S3_BUCKET || "framewise-private-media",
+    bucket: process.env.AWS_S3_BUCKET || "tritutor-private-media",
     accessKeyId: process.env.AWS_ACCESS_KEY_ID || "",
     secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || "",
     endpoint: process.env.AWS_S3_ENDPOINT || undefined,
@@ -48,7 +48,7 @@ export const env = {
   media: {
     ffmpegPath: process.env.FFMPEG_PATH || "ffmpeg",
     ffprobePath: process.env.FFPROBE_PATH || "ffprobe",
-    queueName: process.env.INGESTION_QUEUE_NAME || "framewise-video-ingestion",
+    queueName: process.env.INGESTION_QUEUE_NAME || "tritutor-video-ingestion",
     workerConcurrency: Number(process.env.INGESTION_WORKER_CONCURRENCY || 2),
     sceneThreshold: Number(process.env.SCENE_CHANGE_THRESHOLD || 0.28),
     maxFrames: Number(process.env.MAX_EXTRACTED_FRAMES || 36),

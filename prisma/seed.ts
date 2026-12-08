@@ -3,19 +3,19 @@ import { hashPassword } from "../src/server/auth";
 
 async function seed() {
   const org = await prisma.organization.upsert({
-    where: { slug: "framewise-academy" },
+    where: { slug: "tritutor-academy" },
     update: {},
-    create: { name: "Framewise Academy", slug: "framewise-academy" }
+    create: { name: "TRI Tutor Academy", slug: "tritutor-academy" }
   });
 
   const adminPass = await hashPassword("AdminPass123!");
   const studentPass = await hashPassword("StudentPass123!");
 
   const admin = await prisma.user.upsert({
-    where: { email: "admin@framewise.local" },
+    where: { email: "admin@tritutor.local" },
     update: {},
     create: {
-      email: "admin@framewise.local",
+      email: "admin@tritutor.local",
       passwordHash: adminPass,
       firstName: "Ava",
       lastName: "Instructor"
@@ -29,10 +29,10 @@ async function seed() {
   });
 
   const student = await prisma.user.upsert({
-    where: { email: "student@framewise.local" },
+    where: { email: "student@tritutor.local" },
     update: {},
     create: {
-      email: "student@framewise.local",
+      email: "student@tritutor.local",
       passwordHash: studentPass,
       firstName: "Sam",
       lastName: "Learner"
@@ -56,7 +56,7 @@ async function seed() {
     create: { userId: student.id }
   });
 
-  console.log(`Seeded org=${org.id}, admin=admin@framewise.local, student=student@framewise.local`);
+  console.log(`Seeded org=${org.id}, admin=admin@tritutor.local, student=student@tritutor.local`);
 }
 
 seed()
