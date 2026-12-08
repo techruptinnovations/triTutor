@@ -2,6 +2,8 @@
 
 TRI Tutor turns private instructor recordings into structured, reviewed educational knowledge and teaches students interactively using real-time voice, a schema-validated teaching whiteboard, guided checks, and teacher escalation.
 
+- **Full Instructor & Student Guide:** See [docs/USER_GUIDE.md](./docs/USER_GUIDE.md).
+
 ## Architecture
 - **Web & API (`server.ts`, Next.js App Router):** Admin Portal (`/admin/*`), Student Portal (`/learn/*`), REST APIs (`/api/*`), and real-time classroom WebSocket (`/ws/classroom`).
 - **Voice Transport:** WebRTC OpenAI Realtime ephemeral token credentials (`POST /api/voice/sessions/[id]/credentials`) with automatic fallback to Whisper STT + OpenAI TTS MP3 (`/api/voice/sessions/[id]/audio-turn`) and browser speech controls.
