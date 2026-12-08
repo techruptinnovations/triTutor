@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AdminShell } from "@/components/AdminShell";
 import { apiFetch } from "@/lib/apiClient";
@@ -13,20 +13,47 @@ export default function AdminTopicCreatePage() {
   const [difficulty, setDifficulty] = useState("beginner");
   const [description, setDescription] = useState("");
   const [objectivesText, setObjectivesText] = useState("");
+  const [selectedVideoId, setSelectedVideoId] = useState<string>("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const { data: krData } = useQuery({
-    queryKey: ["admin", "knowledge", "approved"],
+  const { data: videosData } = useQuery({
+    queryKey: ["admin", "videos"],
     queryFn: () =>
-      apiFetch<{ records: Array<{ id: string; title: string; knowledgeType: string }> }>(
-        "/api/admin/knowledge?reviewStatus=approved"
+      apiFetch<{ videos: Array<{ id: string; title: string; _count?: { knowledge: number } }> }>(
+        "/api/admin/videos"
       )
   });
 
+  const { data: krData } = useQuery({
+    queryKey: ["admin", "knowledge", "approved", selectedVideoId],
+    queryFn: () => {
+      const params = new URLSearchParams({ reviewStatus: "approved" });
+      if (selectedVideoId) params.set("sourceVideoId", selectedVideoId);
+      return apiFetch<{
+        records: Array<{
+          id: string;
+          title: string;
+          knowledgeType: string;
+          sourceVideo?: { id: string; title: string };
+        }>;
+      }>(`/api/admin/knowledge?${params.toString()}`);
+    }
+  });
+
+  const visibleRecords = useMemo(() => krData?.records ?? [], [krData?.records]);
+
   const toggleId = (id: string) =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  const selectAllVisible = () =>
+    setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleRecords.map((r) => r.id)])));
+
+  const clearVisible = () => {
+    const visibleSet = new Set(visibleRecords.map((r) => r.id));
+    setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,18 +119,62 @@ export default function AdminTopicCreatePage() {
             <textarea rows={3} value={objectivesText} onChange={(e) => setObjectivesText(e.target.value)} className="fw-input" />
           </div>
 
-          <div>
-            <div className="mb-2 text-xs font-semibold text-slate-700">
-              Link Approved Knowledge Records ({selectedIds.length} selected)
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-700">
+                Link Approved Knowledge Records ({selectedIds.length} selected)
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedVideoId}
+                  onChange={(e) => setSelectedVideoId(e.target.value)}
+                  className="fw-input w-56 py-1.5 text-xs"
+                  aria-label="Filter approved knowledge by source video"
+                >
+                  <option value="">All source videos</option>
+                  {(videosData?.videos ?? []).map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.title} {v._count ? `(${v._count.knowledge})` : ""}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={visibleRecords.length === 0}
+                  onClick={selectAllVisible}
+                  className="fw-btn-secondary px-2.5 py-1 text-xs disabled:opacity-50"
+                >
+                  Select All ({visibleRecords.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={visibleRecords.length === 0}
+                  onClick={clearVisible}
+                  className="fw-btn-secondary px-2.5 py-1 text-xs disabled:opacity-50"
+                >
+                  Clear
+                </button>
+              </div>
             </div>
             <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 p-3">
-              {(krData?.records ?? []).map((r) => (
-                <label key={r.id} className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
-                  <input type="checkbox" checked={selectedIds.includes(r.id)} onChange={() => toggleId(r.id)} />
-                  <span className="font-semibold text-blue-600">{r.knowledgeType}</span>
-                  <span>{r.title}</span>
-                </label>
-              ))}
+              {visibleRecords.length === 0 ? (
+                <div className="text-xs text-slate-500">
+                  No approved knowledge records found for this filter.
+                </div>
+              ) : (
+                visibleRecords.map((r) => (
+                  <label key={r.id} className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                    <input type="checkbox" checked={selectedIds.includes(r.id)} onChange={() => toggleId(r.id)} />
+                    <span className="font-semibold text-blue-600">{r.knowledgeType}</span>
+                    <span className="flex-1">{r.title}</span>
+                    {!selectedVideoId && r.sourceVideo?.title ? (
+                      <span className="truncate max-w-[160px] text-[11px] text-slate-400">
+                        {r.sourceVideo.title}
+                      </span>
+                    ) : null}
+                  </label>
+                ))
+              )}
             </div>
           </div>
 

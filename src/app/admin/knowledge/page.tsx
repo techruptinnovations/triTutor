@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, Plus, Save, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCheck, CheckCircle2, Plus, Save, XCircle } from "lucide-react";
 import { AdminShell } from "@/components/AdminShell";
 import { apiFetch } from "@/lib/apiClient";
 
@@ -30,6 +30,7 @@ interface KnowledgeItem {
 
 export default function AdminKnowledgeReviewPage() {
   const qc = useQueryClient();
+  const [selectedVideoId, setSelectedVideoId] = useState<string>("");
   const [filterStatus, setFilterStatus] = useState<string>("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -38,17 +39,33 @@ export default function AdminKnowledgeReviewPage() {
   const [showManual, setShowManual] = useState(false);
   const [manualTitle, setManualTitle] = useState("");
   const [manualExplanation, setManualExplanation] = useState("");
+  const [bulkStatusMsg, setBulkStatusMsg] = useState<string | null>(null);
 
-  const { data } = useQuery({
-    queryKey: ["admin", "knowledge", filterStatus],
+  const { data: videosData } = useQuery({
+    queryKey: ["admin", "videos"],
     queryFn: () =>
-      apiFetch<{ records: KnowledgeItem[] }>(
-        `/api/admin/knowledge${filterStatus ? `?reviewStatus=${filterStatus}` : ""}`
+      apiFetch<{ videos: Array<{ id: string; title: string; _count?: { knowledge: number } }> }>(
+        "/api/admin/videos"
       )
   });
 
-  const records = data?.records ?? [];
+  const { data } = useQuery({
+    queryKey: ["admin", "knowledge", selectedVideoId, filterStatus],
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (selectedVideoId) params.set("sourceVideoId", selectedVideoId);
+      if (filterStatus) params.set("reviewStatus", filterStatus);
+      const qs = params.toString();
+      return apiFetch<{ records: KnowledgeItem[] }>(`/api/admin/knowledge${qs ? `?${qs}` : ""}`);
+    }
+  });
+
+  const records = useMemo(() => data?.records ?? [], [data?.records]);
   const selected = records.find((r) => r.id === selectedId) ?? records[0] ?? null;
+  const pendingInViewCount = useMemo(
+    () => records.filter((r) => r.reviewStatus === "pending" || r.reviewStatus === "needs_correction").length,
+    [records]
+  );
 
   const { data: detail } = useQuery({
     queryKey: ["admin", "knowledge-detail", selected?.id],
@@ -60,14 +77,26 @@ export default function AdminKnowledgeReviewPage() {
     enabled: Boolean(selected?.id)
   });
 
-  const { data: videosData } = useQuery({
-    queryKey: ["admin", "videos"],
-    queryFn: () => apiFetch<{ videos: Array<{ id: string; title: string }> }>("/api/admin/videos")
-  });
-
   const approveMut = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/admin/knowledge/${id}/approve`, { method: "POST" }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["admin", "knowledge"] })
+  });
+
+  const approveAllVideoMut = useMutation({
+    mutationFn: (sourceVideoId: string) =>
+      apiFetch<{ sourceVideoId: string; approvedCount: number }>("/api/admin/knowledge/approve-video", {
+        method: "POST",
+        body: JSON.stringify({ sourceVideoId })
+      }),
+    onSuccess: (res) => {
+      setBulkStatusMsg(
+        res.approvedCount > 0
+          ? `Approved ${res.approvedCount} pending record(s) for the selected video.`
+          : "All records for this video are already approved or rejected."
+      );
+      void qc.invalidateQueries({ queryKey: ["admin", "knowledge"] });
+      void qc.invalidateQueries({ queryKey: ["admin", "videos"] });
+    }
   });
 
   const rejectMut = useMutation({
@@ -93,7 +122,7 @@ export default function AdminKnowledgeReviewPage() {
       apiFetch("/api/admin/knowledge", {
         method: "POST",
         body: JSON.stringify({
-          sourceVideoId: videosData?.videos[0]?.id,
+          sourceVideoId: selectedVideoId || videosData?.videos[0]?.id,
           knowledgeType: "concept",
           title: manualTitle,
           explanation: manualExplanation,
@@ -125,10 +154,36 @@ export default function AdminKnowledgeReviewPage() {
               Only <strong>Approved</strong> knowledge can be used by the student AI tutor.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedVideoId}
+              onChange={(e) => {
+                setSelectedVideoId(e.target.value);
+                setSelectedId(null);
+                setEditTitle("");
+                setEditExplanation("");
+                setEditContent("");
+                setBulkStatusMsg(null);
+              }}
+              className="fw-input w-64"
+              aria-label="Filter by source video"
+            >
+              <option value="">All source videos</option>
+              {(videosData?.videos ?? []).map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.title} {v._count ? `(${v._count.knowledge})` : ""}
+                </option>
+              ))}
+            </select>
             <select
               value={filterStatus}
-              onChange={(e) => setFilterStatus(e.target.value)}
+              onChange={(e) => {
+                setFilterStatus(e.target.value);
+                setSelectedId(null);
+                setEditTitle("");
+                setEditExplanation("");
+                setEditContent("");
+              }}
               className="fw-input w-44"
             >
               <option value="">All statuses</option>
@@ -136,11 +191,35 @@ export default function AdminKnowledgeReviewPage() {
               <option value="approved">Approved</option>
               <option value="rejected">Rejected</option>
             </select>
+            {selectedVideoId ? (
+              <button
+                type="button"
+                disabled={approveAllVideoMut.isPending || pendingInViewCount === 0}
+                onClick={() => approveAllVideoMut.mutate(selectedVideoId)}
+                className="fw-btn-primary bg-emerald-600 text-xs hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <CheckCheck size={15} />
+                {approveAllVideoMut.isPending
+                  ? "Approving..."
+                  : `Approve All (${pendingInViewCount})`}
+              </button>
+            ) : null}
             <button type="button" onClick={() => setShowManual((p) => !p)} className="fw-btn-secondary">
               <Plus size={15} /> Add Manual
             </button>
           </div>
         </div>
+
+        {bulkStatusMsg ? (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
+            {bulkStatusMsg}
+          </div>
+        ) : null}
+        {approveAllVideoMut.error ? (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
+            {approveAllVideoMut.error.message}
+          </div>
+        ) : null}
 
         {showManual ? (
           <div className="fw-card grid gap-3 p-4">

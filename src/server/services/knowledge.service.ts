@@ -174,6 +174,61 @@ export const knowledgeService = {
     return updated;
   },
 
+  async approveAllForVideo(principal: AuthPrincipal, sourceVideoId: string) {
+    assertRoles(principal, ["platform_admin", "admin", "instructor"]);
+    const video = await prisma.sourceVideo.findFirst({
+      where: { id: sourceVideoId, organizationId: principal.organizationId, deletedAt: null }
+    });
+    if (!video) throw new NotFoundError("Source video not found.");
+
+    const targets = await prisma.knowledgeRecord.findMany({
+      where: {
+        organizationId: principal.organizationId,
+        sourceVideoId: video.id,
+        reviewStatus: { in: ["pending", "needs_correction"] }
+      },
+      select: { id: true, version: true }
+    });
+
+    if (targets.length === 0) {
+      return { sourceVideoId: video.id, approvedCount: 0 };
+    }
+
+    const now = new Date();
+    const targetIds = targets.map((t) => t.id);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.knowledgeRecord.updateMany({
+        where: { id: { in: targetIds }, organizationId: principal.organizationId },
+        data: {
+          reviewStatus: "approved",
+          reviewNotes: "Bulk approved for source video",
+          approvedById: principal.userId,
+          approvedAt: now
+        }
+      });
+      await tx.knowledgeReview.createMany({
+        data: targets.map((t) => ({
+          knowledgeRecordId: t.id,
+          reviewerId: principal.userId,
+          decision: "approved",
+          notes: "Bulk approved for source video",
+          version: t.version
+        }))
+      });
+      await tx.knowledgeEmbedding.updateMany({
+        where: { knowledgeRecordId: { in: targetIds } },
+        data: { reviewStatus: "approved" }
+      });
+    });
+
+    for (const t of targets) {
+      await this.upsertEmbeddingForRecord(t.id, "approved").catch(() => undefined);
+    }
+
+    return { sourceVideoId: video.id, approvedCount: targets.length };
+  },
+
   async upsertEmbeddingForRecord(recordId: string, status: "pending" | "approved") {
     const rec = await prisma.knowledgeRecord.findUnique({ where: { id: recordId } });
     if (!rec) return;

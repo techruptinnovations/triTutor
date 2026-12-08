@@ -108,6 +108,10 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const seenSeqRef = useRef<Set<number>>(new Set());
   const loadedSessionRef = useRef<string | null>(null);
   const toolTurnPendingSyncRef = useRef(false);
+  const lastSpokenStudentTranscriptRef = useRef<string | null>(null);
+  const activeResponseRef = useRef(false);
+  const pendingResponseCreateRef = useRef<Record<string, unknown> | null>(null);
+  const turnQueueRef = useRef<Promise<void>>(Promise.resolve());
   const boardBottomRef = useRef<HTMLDivElement | null>(null);
   const transcriptBottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -200,6 +204,22 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     return () => clearInterval(poller);
   }, [sessionId, lastSeq, isPaused, applyEventsToBoard]);
 
+  const setMicEnabled = (enabled: boolean) => {
+    streamRef.current?.getAudioTracks().forEach((track) => {
+      track.enabled = enabled;
+    });
+  };
+
+  const safeSendResponseCreate = (dc: RTCDataChannel, responsePayload: Record<string, unknown>) => {
+    if (dc.readyState !== "open") return;
+    if (activeResponseRef.current) {
+      pendingResponseCreateRef.current = responsePayload;
+      dc.send(JSON.stringify({ type: "response.cancel" }));
+      return;
+    }
+    dc.send(JSON.stringify({ type: "response.create", response: responsePayload }));
+  };
+
   const stopSpeakingImmediately = async () => {
     if (rtcAudioRef.current) {
       rtcAudioRef.current.muted = true;
@@ -211,11 +231,13 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
+    pendingResponseCreateRef.current = null;
     if (dcRef.current && dcRef.current.readyState === "open") {
       dcRef.current.send(JSON.stringify({ type: "response.cancel" }));
       dcRef.current.send(JSON.stringify({ type: "output_audio_buffer.clear" }));
     }
-    setVoiceState("interrupted");
+    setMicEnabled(true);
+    setVoiceState(pcRef.current ? "listening" : "interrupted");
     await apiFetch(`/api/tutor/sessions/${sessionId}/interrupt`, { method: "POST" }).catch(() => undefined);
   };
 
@@ -284,8 +306,13 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       dcRef.current = null;
       pcRef.current?.close();
       pcRef.current = null;
+      setMicEnabled(false);
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
+      activeResponseRef.current = false;
+      pendingResponseCreateRef.current = null;
+      lastSpokenStudentTranscriptRef.current = null;
+      turnQueueRef.current = Promise.resolve();
       setIsStudentSpeakingLive(false);
       setLiveStudentTranscript(null);
       setLiveTutorTranscript(null);
@@ -338,17 +365,12 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
           const lastTutorMsg = [...(session?.messages ?? [])]
             .reverse()
             .find((m) => m.role === "tutor")?.content;
-          dc.send(
-            JSON.stringify({
-              type: "response.create",
-              response: {
-                tool_choice: "none",
-                instructions: lastTutorMsg
-                  ? `Speak this welcome naturally in your warm tutor voice, then wait for the student: "${lastTutorMsg}"`
-                  : "Warmly greet the student and ask if they are ready to start the lesson."
-              }
-            })
-          );
+          safeSendResponseCreate(dc, {
+            tool_choice: "none",
+            instructions: lastTutorMsg
+              ? `Speak this welcome naturally in your warm tutor voice, then wait for the student: "${lastTutorMsg}"`
+              : "Warmly greet the student and ask if they are ready to start the lesson."
+          });
         };
 
         dc.onmessage = async (event) => {
@@ -361,9 +383,12 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             delta?: string;
             error?: { message?: string };
           };
-          if (evt.type === "input_audio_buffer.speech_started") {
+          if (evt.type === "response.created") {
+            activeResponseRef.current = true;
+          } else if (evt.type === "input_audio_buffer.speech_started") {
             setVoiceState("listening");
             setIsStudentSpeakingLive(true);
+            lastSpokenStudentTranscriptRef.current = null;
             setLiveStudentTranscript("");
             setLiveTutorTranscript(null);
           } else if (evt.type === "input_audio_buffer.speech_stopped") {
@@ -371,29 +396,29 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
           } else if (evt.type === "conversation.item.input_audio_transcription.delta" && evt.delta) {
             setLiveStudentTranscript((prev) => (prev ?? "") + evt.delta);
           } else if (evt.type === "conversation.item.input_audio_transcription.completed" && evt.transcript) {
+            const clean = evt.transcript.trim();
             setIsStudentSpeakingLive(false);
-            setLiveStudentTranscript(evt.transcript.trim());
+            lastSpokenStudentTranscriptRef.current = clean;
+            setLiveStudentTranscript(clean);
           } else if (evt.type === "response.output_audio.delta" || evt.type === "response.audio.delta") {
             if (rtcAudioRef.current) rtcAudioRef.current.muted = false;
             setVoiceState("speaking");
             setLiveTutorTranscript((prev) => prev ?? "");
           } else if (
             (evt.type === "response.output_audio_transcript.delta" ||
-              evt.type === "response.audio_transcript.delta" ||
-              evt.type === "response.output_text.delta" ||
-              evt.type === "response.text.delta") &&
+              evt.type === "response.audio_transcript.delta") &&
             evt.delta
           ) {
             setLiveTutorTranscript((prev) => (prev ?? "") + evt.delta);
           } else if (
             (evt.type === "response.output_audio_transcript.done" ||
-              evt.type === "response.audio_transcript.done" ||
-              evt.type === "response.output_text.done" ||
-              evt.type === "response.text.done") &&
+              evt.type === "response.audio_transcript.done") &&
             evt.transcript
           ) {
             setLiveTutorTranscript(evt.transcript.trim());
-          } else if (evt.type === "response.done") {
+          } else if (evt.type === "response.done" || evt.type === "response.cancelled") {
+            activeResponseRef.current = false;
+            setMicEnabled(true);
             setVoiceState("listening");
             setIsStudentSpeakingLive(false);
             if (toolTurnPendingSyncRef.current) {
@@ -409,48 +434,85 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             } else {
               setLiveTutorTranscript((prev) => (prev ? prev : null));
             }
+            if (pendingResponseCreateRef.current) {
+              const nextPayload = pendingResponseCreateRef.current;
+              pendingResponseCreateRef.current = null;
+              safeSendResponseCreate(dc, nextPayload);
+            }
           } else if (evt.type === "error" && evt.error?.message) {
             setErrorMsg(evt.error.message);
           } else if (evt.type === "response.function_call_arguments.done" && evt.call_id) {
-            try {
-              const args = JSON.parse(evt.arguments || "{}") as { studentQuery?: string };
-              if (args.studentQuery && !liveStudentTranscript) {
-                setLiveStudentTranscript(args.studentQuery);
-              }
-              const turn = await apiFetch<{ speech: string; visualEvents: PersistedVisualEvent[] }>(
-                `/api/tutor/sessions/${sessionId}/message`,
-                {
-                  method: "POST",
-                  body: JSON.stringify({ text: args.studentQuery || "", inputMode: "voice" })
+            const callId = evt.call_id;
+            const rawArgs = evt.arguments || "{}";
+            // Serialize voice turns so rapid pauses never send concurrent out-of-order requests
+            turnQueueRef.current = turnQueueRef.current.then(async () => {
+              try {
+                const args = JSON.parse(rawArgs) as { studentQuery?: string };
+                if (!lastSpokenStudentTranscriptRef.current) {
+                  await new Promise((r) => setTimeout(r, 300));
                 }
-              );
-              // Update whiteboard BEFORE instructing Realtime to speak the grounded answer
-              toolTurnPendingSyncRef.current = true;
-              applyEventsToBoard(turn.visualEvents);
-              setLiveTutorTranscript("");
+                const rawSpoken = lastSpokenStudentTranscriptRef.current;
+                lastSpokenStudentTranscriptRef.current = null;
 
-              dc.send(
-                JSON.stringify({
-                  type: "conversation.item.create",
-                  item: {
-                    type: "function_call_output",
-                    call_id: evt.call_id,
-                    output: JSON.stringify({ groundedAnswer: turn.speech })
-                  }
-                })
-              );
-              dc.send(
-                JSON.stringify({
-                  type: "response.create",
-                  response: {
+                // Ignore pure non-Latin ASR noise when the lesson is in English/Spanish/French
+                const langPrefix = (session?.language || "en").split(/[-_]/)[0].toLowerCase();
+                const isLatinSession = langPrefix === "en" || langPrefix === "es" || langPrefix === "fr";
+                if (rawSpoken && isLatinSession && !/[a-zA-Z0-9]/.test(rawSpoken)) {
+                  setLiveStudentTranscript(null);
+                  setErrorMsg("Didn't catch that clearly in English — please speak again.");
+                  dc.send(
+                    JSON.stringify({
+                      type: "conversation.item.create",
+                      item: {
+                        type: "function_call_output",
+                        call_id: callId,
+                        output: JSON.stringify({
+                          groundedAnswer: "I didn't catch that clearly. Could you repeat your question?"
+                        })
+                      }
+                    })
+                  );
+                  safeSendResponseCreate(dc, {
                     tool_choice: "none",
-                    instructions: `Deliver ONLY this verified tutor response naturally and almost verbatim in your voice, without adding outside facts or changing topics: "${turn.speech}"`
+                    instructions: "Politely say you didn't catch that clearly and ask the student to repeat."
+                  });
+                  return;
+                }
+
+                const spokenText = rawSpoken || args.studentQuery || "";
+                if (spokenText) {
+                  setLiveStudentTranscript(spokenText);
+                }
+                const turn = await apiFetch<{ speech: string; visualEvents: PersistedVisualEvent[] }>(
+                  `/api/tutor/sessions/${sessionId}/message`,
+                  {
+                    method: "POST",
+                    body: JSON.stringify({ text: spokenText, inputMode: "voice" })
                   }
-                })
-              );
-            } catch (err) {
-              setErrorMsg(err instanceof Error ? err.message : "Failed to fetch grounded answer.");
-            }
+                );
+                // Update whiteboard BEFORE instructing Realtime to speak the grounded answer
+                toolTurnPendingSyncRef.current = true;
+                applyEventsToBoard(turn.visualEvents);
+                setLiveTutorTranscript("");
+
+                dc.send(
+                  JSON.stringify({
+                    type: "conversation.item.create",
+                    item: {
+                      type: "function_call_output",
+                      call_id: callId,
+                      output: JSON.stringify({ groundedAnswer: turn.speech })
+                    }
+                  })
+                );
+                safeSendResponseCreate(dc, {
+                  tool_choice: "none",
+                  instructions: `Deliver ONLY this verified tutor response naturally and almost verbatim in your voice, without adding outside facts or changing topics: "${turn.speech}"`
+                });
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : "Failed to fetch grounded answer.");
+              }
+            });
           }
         };
 
@@ -483,7 +545,8 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
         };
         recorder.onstop = async () => {
           const mimeType = recorder.mimeType || "audio/webm";
-          streamRef.current?.getTracks().forEach((t) => t.stop());
+          setMicEnabled(false);
+      streamRef.current?.getTracks().forEach((t) => t.stop());
           streamRef.current = null;
           recorderRef.current = null;
 
@@ -532,6 +595,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
         setVoiceState("listening");
       }
     } catch (err) {
+      setMicEnabled(false);
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       setErrorMsg(err instanceof Error ? err.message : "Microphone permission denied or voice unavailable.");

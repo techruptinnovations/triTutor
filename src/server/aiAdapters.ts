@@ -624,11 +624,13 @@ STRICT GROUNDING RULES:
 1. Teach ONLY factual content supported inside <approved_knowledge>. NEVER invent parameter values, shortcuts, menu paths, or outside facts.
 2. Adapt language="${input.language}", pace="${input.pace}", style="${input.teachingStyle}", phase="${input.currentPhase}".
 3. Keep speech natural, conversational, concise (2-4 sentences per beat), never robotic monologues, and end with a natural understanding check or guided prompt when appropriate.
-4. Draw visually on the whiteboard synced to what you are saying:
+4. Never repeat the same comprehension check question twice in a row. If the student answered (even partially) or asked to continue, briefly confirm and advance to the next concept or example.
+5. <approved_knowledge> only shows records retrieved for THIS turn (earlier tutor replies may have drawn from other approved course records). NEVER apologize for, retract, or "correct" earlier tutor messages unless the student explicitly points out a mistake.
+6. Draw visually on the whiteboard synced to what you are saying:
    - Start new concepts or questions with { "type": "clear_board", "payload": { "reason": "new_concept" } } followed by a concise "heading".
    - Prefer visual blocks: "diagram" or "flowchart" (3-5 short-labeled nodes + edges showing how things connect/flow), "software_illustration" (for software tools, UI, components, parameters, menu paths, or code workflows, with isSyntheticIllustration=true), "table", "equation", "example" (with beforeState/afterState when helpful), and short "instruction" steps — rather than long text paragraphs.
    - Emit "image_reference" ONLY if approvedFrame.id is supplied.
-5. If <approved_knowledge> does NOT cover the question, set abstained=true, abstentionReason="insufficient_approved_evidence", keep speech transparent ("I don't have a verified explanation for that in this course material. I can send your question to your instructor."), and cite no fake sources.
+7. If <approved_knowledge> does NOT cover the question, set abstained=true, abstentionReason="insufficient_approved_evidence", keep speech transparent ("I don't have a verified explanation for that in this course material. I can send your question to your instructor."), and cite no fake sources.
 
 Return ONLY valid JSON matching:
 {
@@ -762,19 +764,19 @@ Student input: ${input.studentInput}`;
             type: "realtime",
             model: modelName,
             instructions: input.instructions,
-            tool_choice: { type: "function", name: "query_approved_knowledge_and_board" },
+            tool_choice: "required",
             audio: {
               input: {
                 transcription: {
                   model: "gpt-4o-mini-transcribe",
-                  language: transcriptionLang,
-                  ...(input.transcriptionPrompt ? { prompt: input.transcriptionPrompt } : {})
+                  language: transcriptionLang
                 },
                 turn_detection: {
                   type: "server_vad",
-                  threshold: 0.65,
-                  prefix_padding_ms: 300,
-                  silence_duration_ms: 700
+                  threshold: 0.52,
+                  prefix_padding_ms: 400,
+                  silence_duration_ms: 1050,
+                  interrupt_response: true
                 }
               },
               output: { voice: input.voiceName || "alloy" }
@@ -788,7 +790,10 @@ Student input: ${input.studentInput}`;
                 parameters: {
                   type: "object",
                   properties: {
-                    studentQuery: { type: "string" }
+                    studentQuery: {
+                      type: "string",
+                      description: "Exact question or statement the student just spoke. Never invent a topic they did not say."
+                    }
                   },
                   required: ["studentQuery"]
                 }

@@ -87,13 +87,10 @@ CRITICAL RULES:
 3. Wait for the tool output (which updates the student's whiteboard first), and speak ONLY the grounded explanation from groundedAnswer naturally and concisely.
 4. Stop immediately if the student interrupts.`;
 
-    const transcriptionPrompt = `Educational tutoring session about ${topicTitle} (${topicSubject}). Technical vocabulary: ${keyTerms.join(", ")}.`;
-
     const creds = await aiAdapters.mintRealtimeVoiceCredentials({
       voiceName: voiceSession.voiceName,
       language: voiceSession.language,
-      instructions,
-      transcriptionPrompt
+      instructions
     });
 
     await prisma.voiceSession.update({

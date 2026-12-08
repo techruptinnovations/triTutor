@@ -50,15 +50,15 @@ Before using video ingestion and live voice tutoring, ensure:
 The AI tutor is strictly grounded and **cannot** teach unapproved content.
 
 1. Open **Knowledge** (`/admin/knowledge`) to launch the **Knowledge Review Workbench**.
-2. Filter by **Pending review** to see newly extracted records.
+2. Use the **source video dropdown** to isolate knowledge records for a specific uploaded video, and optionally filter by **Pending review**.
 3. Click each record on the left panel to inspect:
    - **Title**, **Student Explanation**, **Factual Content & Parameters**, and **Extracted Steps** (center panel).
    - **Source Evidence** quotes, timestamps, and extracted frames (right panel).
    - Any yellow **Source conflict flagged** warning where audio and visual OCR differed.
-4. For each item:
+4. For each item (or the whole video):
    - Edit wording/parameters if needed and click **Save Edit**.
-   - Click **Approve** to make it eligible for topics and tutoring, or **Reject** to exclude it.
-   - *(Optional)* Click **Add Manual** to insert an instructor-authored concept directly.
+   - Click **Approve** on individual items, or click **Approve All** when a specific video is selected to approve all pending records for that video at once (or click **Reject** to exclude an item).
+   - *(Optional)* Click **Add Manual** to insert an instructor-authored concept directly into the selected video.
 
 ### Step 4: Create & Publish a Topic / Course (`/admin/topics`)
 
@@ -66,7 +66,7 @@ The AI tutor is strictly grounded and **cannot** teach unapproved content.
 2. Enter:
    - **Topic Title**, **Subject**, **Difficulty**, and **Description**
    - **Learning Objectives** (one per line)
-3. Under **Link Approved Knowledge Records**, check all approved records belonging to this topic.
+3. Under **Link Approved Knowledge Records**, use the **source video dropdown** to filter by video and click **Select All** (or check individual approved records) to link them to this topic.
 4. Click **Create Topic & Generate Outline**.
    - TRI Tutor creates the draft topic, a default guided lesson, and a 5-stage teaching outline (`HOOK` → `CONCEPT` → `EXAMPLE_1` → `PRACTICE` → `RECAP`).
 5. Publish the topic so students can see it:
