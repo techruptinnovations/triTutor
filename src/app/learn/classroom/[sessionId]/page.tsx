@@ -112,6 +112,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const [voiceState, setVoiceState] = useState<VoiceSessionState>("idle");
   const [transportLabel, setTransportLabel] = useState("Ready");
   const [voiceSessionId, setVoiceSessionId] = useState<string | null>(null);
+  const [isMuted, setIsMuted] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [inputText, setInputText] = useState("");
   const [isStudentSpeakingLive, setIsStudentSpeakingLive] = useState(false);
@@ -142,6 +143,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const seenSeqRef = useRef<Set<number>>(new Set());
   const loadedSessionRef = useRef<string | null>(null);
   const lastSpokenStudentTranscriptRef = useRef<string | null>(null);
+  const isMutedRef = useRef(false);
   const liveTutorTranscriptRef = useRef<string>("");
   const activeResponseRef = useRef(false);
   const pendingResponseCreateRef = useRef<Record<string, unknown> | null>(null);
@@ -274,6 +276,19 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     });
   };
 
+  const toggleMuteMic = () => {
+    const nextMuted = !isMutedRef.current;
+    isMutedRef.current = nextMuted;
+    setIsMuted(nextMuted);
+    setMicEnabled(!nextMuted);
+    if (nextMuted) {
+      setIsStudentSpeakingLive(false);
+      if (dcRef.current && dcRef.current.readyState === "open") {
+        dcRef.current.send(JSON.stringify({ type: "input_audio_buffer.clear" }));
+      }
+    }
+  };
+
   const safeSendResponseCreate = (dc: RTCDataChannel, responsePayload: Record<string, unknown>) => {
     if (dc.readyState !== "open") return;
     if (activeResponseRef.current) {
@@ -298,7 +313,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       dcRef.current.send(JSON.stringify({ type: "response.cancel" }));
       dcRef.current.send(JSON.stringify({ type: "output_audio_buffer.clear" }));
     }
-    setMicEnabled(true);
+    setMicEnabled(!isMutedRef.current);
     setVoiceState(pcRef.current ? "listening" : "interrupted");
     await apiFetch(`/api/tutor/sessions/${sessionId}/interrupt`, { method: "POST" }).catch(() => undefined);
   };
@@ -377,6 +392,8 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       pcRef.current?.close();
       pcRef.current = null;
       setMicEnabled(false);
+      isMutedRef.current = false;
+      setIsMuted(false);
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       activeResponseRef.current = false;
@@ -393,6 +410,8 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     }
 
     setErrorMsg(null);
+    isMutedRef.current = false;
+    setIsMuted(false);
     setVoiceState("connecting");
 
     try {
@@ -460,6 +479,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             activeResponseRef.current = true;
             liveTutorTranscriptRef.current = "";
           } else if (evt.type === "input_audio_buffer.speech_started") {
+            if (isMutedRef.current) return;
             setVoiceState("listening");
             setIsStudentSpeakingLive(true);
             lastSpokenStudentTranscriptRef.current = null;
@@ -705,6 +725,8 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
         recorder.onstop = async () => {
           const mimeType = recorder.mimeType || "audio/webm";
           setMicEnabled(false);
+          isMutedRef.current = false;
+          setIsMuted(false);
           streamRef.current?.getTracks().forEach((t) => t.stop());
           streamRef.current = null;
           recorderRef.current = null;
@@ -755,6 +777,8 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       }
     } catch (err) {
       setMicEnabled(false);
+      isMutedRef.current = false;
+      setIsMuted(false);
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       setErrorMsg(err instanceof Error ? err.message : "Microphone permission denied or voice unavailable.");
@@ -1442,17 +1466,19 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
           <div className="flex items-center gap-2">
             <span
               className={`h-2.5 w-2.5 rounded-full ${
-                voiceState === "speaking" || voiceState === "listening"
-                  ? "bg-emerald-500 animate-pulse"
-                  : voiceState === "connecting" || voiceState === "processing"
-                    ? "bg-amber-500 animate-pulse"
-                    : voiceState === "failed"
-                      ? "bg-red-500"
-                      : "bg-slate-400"
+                isMicActive && isMuted
+                  ? "bg-amber-500"
+                  : voiceState === "speaking" || voiceState === "listening"
+                    ? "bg-emerald-500 animate-pulse"
+                    : voiceState === "connecting" || voiceState === "processing"
+                      ? "bg-amber-500 animate-pulse"
+                      : voiceState === "failed"
+                        ? "bg-red-500"
+                        : "bg-slate-400"
               }`}
             />
             <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
-              {voiceState === "idle" ? transportLabel : voiceState}
+              {isMicActive && isMuted ? "MUTED" : voiceState === "idle" ? transportLabel : voiceState}
             </span>
           </div>
 
@@ -1505,6 +1531,22 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             </button>
           ) : null}
 
+          {isMicActive ? (
+            <button
+              type="button"
+              onClick={toggleMuteMic}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                isMuted
+                  ? "border-amber-300 bg-amber-100 text-amber-900 hover:bg-amber-200"
+                  : "border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200"
+              }`}
+              title={isMuted ? "Unmute your microphone" : "Mute your microphone so AI speaks without interruption"}
+            >
+              {isMuted ? <MicOff size={15} /> : <Mic size={15} />}
+              <span className="hidden sm:inline">{isMuted ? "Unmute" : "Mute"}</span>
+            </button>
+          ) : null}
+
           <button
             type="button"
             onClick={() => void startVoiceConnection()}
@@ -1513,9 +1555,9 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                 ? "bg-red-600 text-white hover:bg-red-700"
                 : "bg-blue-600 text-white hover:bg-blue-700"
             }`}
-            title={isMicActive ? "Stop Mic" : "Start Live Voice"}
+            title={isMicActive ? "End Live Voice" : "Start Live Voice"}
           >
-            {isMicActive ? <MicOff size={15} /> : <Mic size={15} />}
+            {isMicActive ? <Square size={14} /> : <Mic size={15} />}
             <span className="hidden sm:inline">{isMicActive ? "Stop" : "Speak"}</span>
           </button>
         </div>
