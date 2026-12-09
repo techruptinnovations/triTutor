@@ -69,23 +69,34 @@ export const voiceService = {
         reviewStatus: "approved"
       },
       orderBy: { sourceStartMs: "asc" },
-      take: 15,
-      select: { title: true, toolName: true }
+      take: 25,
+      include: { steps: { orderBy: { stepNumber: "asc" } } }
     });
-    const keyTerms = approvedRecords
-      .flatMap((r) => [r.title, r.toolName].filter((v): v is string => Boolean(v)))
-      .slice(0, 20);
+
+    const knowledgeDigest = approvedRecords.map((r) => ({
+      title: r.title,
+      type: r.knowledgeType,
+      explanation: r.explanation,
+      content: r.content,
+      ...(r.toolName ? { tool: r.toolName } : {}),
+      ...(r.menuPath ? { menuPath: r.menuPath } : {}),
+      ...(r.keyboardShortcut ? { shortcut: r.keyboardShortcut } : {}),
+      ...(r.steps.length ? { steps: r.steps.map((s) => s.instruction) } : {})
+    }));
 
     const topicTitle = voiceSession.tutorSession.topic.title;
     const topicSubject = voiceSession.tutorSession.topic.subject;
 
-    const instructions = `You are TRI Tutor, a strictly grounded AI tutor teaching ONLY the topic "${topicTitle}" (${topicSubject}) in language "${voiceSession.language}".
-Approved course concepts: ${keyTerms.join(", ") || topicTitle}.
+    const instructions = `You are TRI Tutor, a warm, lively, live Socratic teacher teaching "${topicTitle}" (${topicSubject}) in language "${voiceSession.language}".
+<approved_course_knowledge>
+${JSON.stringify(knowledgeDigest)}
+</approved_course_knowledge>
 CRITICAL RULES:
-1. NEVER answer from general knowledge or suggest unrelated topics. Stay strictly within "${topicTitle}".
-2. For EVERY student utterance, call query_approved_knowledge_and_board IMMEDIATELY before speaking. If a word looks like an obvious speech-to-text typo (e.g. "jhx" during a React lesson), pass the intended term (e.g. "JSX") in studentQuery.
-3. Wait for the tool output (which updates the student's whiteboard first), and speak ONLY the grounded explanation from groundedAnswer naturally and concisely.
-4. Stop immediately if the student interrupts.`;
+1. Teach ONLY facts, steps, commands, and explanations supported inside <approved_course_knowledge>. NEVER invent outside facts or switch to unrelated subjects.
+2. Speak naturally and concisely (2-4 conversational sentences per turn), check understanding, and advance smoothly through Hook -> Concept -> Example -> Practice -> Recap without repeating the same question.
+3. Use draw_on_whiteboard whenever explaining a concept, flow, command, or example so the student sees a clean visual diagram (prefer svg_diagram with {title, svgMarkup:'<svg viewBox="0 0 640 280">...</svg>'}, diagram/flowchart with {title, nodes:[{id,label,sublabel}], edges:[{from,to,label}]}, software_illustration with {softwareName, panelName, parameters:[{name,value}], steps:[]}, table, equation, or example) and optionally pin a short check question in activeQuestion. Never claim something is on the board unless draw_on_whiteboard returns drawnCount > 0.
+4. If the student asks a question NOT covered by <approved_course_knowledge>, call escalate_unverified_question and tell them honestly that it isn't in the approved course material and you've sent it to their instructor.
+5. Stop speaking immediately if the student interrupts.`;
 
     const creds = await aiAdapters.mintRealtimeVoiceCredentials({
       voiceName: voiceSession.voiceName,

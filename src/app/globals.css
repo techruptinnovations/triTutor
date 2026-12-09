@@ -26,3 +26,28 @@ body {
     @apply w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100;
   }
 }
+
+@keyframes fwWave {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.fw-wave-bar {
+  animation: fwWave 0.9s ease-in-out infinite;
+  transform-origin: center;
+}
+
+@media print {
+  .fw-no-print {
+    display: none !important;
+  }
+  .fw-print-board {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+}

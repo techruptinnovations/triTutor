@@ -10,6 +10,7 @@ export const VisualEventTypeEnum = z.enum([
   "table",
   "diagram",
   "flowchart",
+  "svg_diagram",
   "timeline",
   "image_reference",
   "software_illustration",
@@ -68,6 +69,12 @@ export const VisualEventPayloadMap = {
     title: z.string().optional(),
     nodes: z.array(DiagramNodeSchema),
     edges: z.array(DiagramEdgeSchema).default([])
+  }),
+  svg_diagram: z.object({
+    blockId: z.string().optional(),
+    title: z.string().optional(),
+    caption: z.string().optional(),
+    svgMarkup: z.string().min(1)
   }),
   timeline: z.object({
     blockId: z.string().optional(),
@@ -145,6 +152,7 @@ export const VisualEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("table"), payload: VisualEventPayloadMap.table }),
   z.object({ type: z.literal("diagram"), payload: VisualEventPayloadMap.diagram }),
   z.object({ type: z.literal("flowchart"), payload: VisualEventPayloadMap.flowchart }),
+  z.object({ type: z.literal("svg_diagram"), payload: VisualEventPayloadMap.svg_diagram }),
   z.object({ type: z.literal("timeline"), payload: VisualEventPayloadMap.timeline }),
   z.object({ type: z.literal("image_reference"), payload: VisualEventPayloadMap.image_reference }),
   z.object({

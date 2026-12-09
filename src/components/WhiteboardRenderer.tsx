@@ -3,6 +3,34 @@
 import React from "react";
 import { AlertCircle, CheckCircle2, Cpu, Layers, Sparkles } from "lucide-react";
 import { BoardBlockSnapshot } from "@/server/services/whiteboard.service";
+import { sanitizeSvgMarkup } from "@/shared/svgSanitizer";
+
+function formatMathExpression(raw: string): string {
+  return raw
+    .replace(/^\$\$|\$\$$/g, "")
+    .replace(/^\$|\$$/g, "")
+    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, "($1) / ($2)")
+    .replace(/\\sqrt\{([^}]+)\}/g, "√($1)")
+    .replace(/\\angle\s*/g, "∠")
+    .replace(/\^\\circ/g, "°")
+    .replace(/\\circ/g, "°")
+    .replace(/\\times/g, "×")
+    .replace(/\\div/g, "÷")
+    .replace(/\\cdot/g, "·")
+    .replace(/\\pi/g, "π")
+    .replace(/\\theta/g, "θ")
+    .replace(/\\alpha/g, "α")
+    .replace(/\\beta/g, "β")
+    .replace(/\\Delta/g, "Δ")
+    .replace(/\\le/g, "≤")
+    .replace(/\\ge/g, "≥")
+    .replace(/\\ne/g, "≠")
+    .replace(/\\approx/g, "≈")
+    .replace(/\\(?:to|rightarrow)/g, "→")
+    .replace(/\^2\b/g, "²")
+    .replace(/\^3\b/g, "³")
+    .trim();
+}
 
 export function WhiteboardRenderer({
   blocks,
@@ -13,33 +41,19 @@ export function WhiteboardRenderer({
 }) {
   if (blocks.length === 0) {
     return (
-      <div
-        className="flex h-full min-h-[360px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 p-8 text-center"
-        style={{
-          backgroundColor: "#ffffff",
-          backgroundImage: "radial-gradient(#cbd5e1 1px, transparent 1px)",
-          backgroundSize: "20px 20px"
-        }}
-      >
+      <div className="flex h-full min-h-[340px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300/80 bg-white/80 p-8 text-center">
         <Sparkles size={30} className="mb-3 text-blue-500" />
         <h3 className="text-base font-bold text-slate-800">Live Interactive Whiteboard</h3>
         <p className="mt-1 max-w-md text-sm text-slate-500">
-          As your AI teacher explains, diagrams, flowcharts, software UI illustrations, and worked
-          examples will be drawn here live.
+          As your AI teacher explains, custom diagrams, flowcharts, software UI illustrations, and
+          worked examples will be sketched here live.
         </p>
       </div>
     );
   }
 
   return (
-    <div
-      className="min-h-full space-y-4 rounded-2xl border border-slate-200/80 p-5"
-      style={{
-        backgroundColor: "#fcfdff",
-        backgroundImage: "radial-gradient(#cbd5e1 1px, transparent 1px)",
-        backgroundSize: "20px 20px"
-      }}
-    >
+    <div className="space-y-4">
       {blocks.map((block) => {
         const p = block.payload;
         const isHi =
@@ -122,15 +136,36 @@ export function WhiteboardRenderer({
 
           case "equation":
             return (
-              <div key={block.blockId} className={`rounded-2xl border border-slate-200 bg-slate-900 p-5 text-white ${ring}`}>
-                <div className="font-mono text-base font-bold text-sky-300">
-                  {String(p.expression ?? "")}
-                </div>
+              <div key={block.blockId} className={`rounded-2xl border border-slate-200 bg-white p-5 text-center shadow-sm ${ring}`}>
                 {p.explanation ? (
-                  <p className="mt-2 text-xs text-slate-300">{String(p.explanation)}</p>
+                  <p className="mb-2 text-xs font-semibold text-slate-500">{String(p.explanation)}</p>
+                ) : null}
+                <div className="font-serif text-xl font-semibold tracking-wide text-slate-900">
+                  {formatMathExpression(String(p.expression ?? ""))}
+                </div>
+              </div>
+            );
+
+          case "svg_diagram": {
+            const safeSvg = sanitizeSvgMarkup(String(p.svgMarkup ?? ""));
+            if (!safeSvg) return null;
+            return (
+              <div key={block.blockId} className={`rounded-2xl border border-slate-200 bg-white p-5 shadow-sm ${ring}`}>
+                {p.title ? (
+                  <div className="mb-3 text-center text-sm font-bold text-slate-800">
+                    {String(p.title)}
+                  </div>
+                ) : null}
+                <div
+                  className="mx-auto max-w-2xl overflow-hidden rounded-xl bg-white"
+                  dangerouslySetInnerHTML={{ __html: safeSvg }}
+                />
+                {p.caption ? (
+                  <p className="mt-2.5 text-center text-xs text-slate-500">{String(p.caption)}</p>
                 ) : null}
               </div>
             );
+          }
 
           case "table": {
             const headers = (p.headers as string[]) || [];
@@ -178,12 +213,12 @@ export function WhiteboardRenderer({
                 ? rawEdges
                 : nodes.slice(0, -1).map((n, i) => ({ from: n.id, to: nodes[i + 1].id, label: undefined }));
 
-            const cols = Math.min(3, Math.max(1, nodes.length));
+            const cols = Math.min(4, Math.max(1, nodes.length));
             const rows = Math.max(1, Math.ceil(nodes.length / cols));
             const nodeW = 200;
             const nodeH = 78;
-            const gapX = 68;
-            const gapY = 64;
+            const gapX = 112;
+            const gapY = 68;
             const padX = 24;
             const padY = 22;
             const svgW = padX * 2 + cols * nodeW + Math.max(0, cols - 1) * gapX;

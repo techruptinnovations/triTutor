@@ -3,18 +3,26 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { jsonrepair } from "jsonrepair";
 import {
+  Camera,
   CheckCircle2,
+  Download,
+  Eraser,
   HelpCircle,
+  History,
   Maximize2,
   MessageSquare,
   Mic,
   MicOff,
   PauseCircle,
+  Pencil,
   Send,
   Sparkles,
   Square,
-  Volume2
+  Type,
+  Wrench,
+  X
 } from "lucide-react";
 import { RoleGate } from "@/components/RoleGate";
 import { WhiteboardRenderer } from "@/components/WhiteboardRenderer";
@@ -44,6 +52,18 @@ interface SessionDetail {
   } | null;
 }
 
+function parseToolArgs(raw: string): Record<string, unknown> {
+  const cleaned = raw
+    .replace(/```json\s*/gi, "")
+    .replace(/```\s*/g, "")
+    .trim();
+  try {
+    return JSON.parse(cleaned) as Record<string, unknown>;
+  } catch {
+    return JSON.parse(jsonrepair(cleaned)) as Record<string, unknown>;
+  }
+}
+
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binary = "";
@@ -54,17 +74,17 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-const VOICE_BADGE_COLORS: Record<VoiceSessionState, string> = {
-  idle: "bg-slate-100 text-slate-700",
-  connecting: "bg-amber-100 text-amber-800",
-  listening: "bg-emerald-100 text-emerald-700",
-  processing: "bg-blue-100 text-blue-700",
-  speaking: "bg-indigo-100 text-indigo-700",
-  interrupted: "bg-orange-100 text-orange-800",
-  reconnecting: "bg-amber-100 text-amber-800",
-  ended: "bg-slate-200 text-slate-600",
-  failed: "bg-red-100 text-red-700"
-};
+const STAGES: Array<{ id: string; label: string }> = [
+  { id: "hook", label: "Hook" },
+  { id: "concept", label: "Concept" },
+  { id: "example_1", label: "Example 1" },
+  { id: "example_2", label: "Example 2" },
+  { id: "practice", label: "Practice" },
+  { id: "misconception", label: "Misconception" },
+  { id: "recap", label: "Recap" }
+];
+
+const PACE_ORDER = ["slow", "normal", "fast"] as const;
 
 function ClassroomInner({ sessionId }: { sessionId: string }) {
   const router = useRouter();
@@ -76,14 +96,28 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const [focusLatestOnly, setFocusLatestOnly] = useState(true);
   const [allEvents, setAllEvents] = useState<PersistedVisualEvent[]>([]);
 
+  // Crimsora-style board state
+  const [pinnedQuestion, setPinnedQuestion] = useState<string | null>(null);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [pace, setPace] = useState<"slow" | "normal" | "fast">("normal");
+  const [pencilActive, setPencilActive] = useState(false);
+  const [hasInk, setHasInk] = useState(false);
+  const [stickyNotes, setStickyNotes] = useState<Array<{ id: string; text: string }>>([]);
+  const [addingNote, setAddingNote] = useState(false);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [uploadedProblemImage, setUploadedProblemImage] = useState<string | null>(null);
+
+  // Voice & Messaging state
   const [voiceState, setVoiceState] = useState<VoiceSessionState>("idle");
-  const [transportLabel, setTransportLabel] = useState("Ready (Voice or Text)");
+  const [transportLabel, setTransportLabel] = useState("Ready");
   const [voiceSessionId, setVoiceSessionId] = useState<string | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [inputText, setInputText] = useState("");
   const [isStudentSpeakingLive, setIsStudentSpeakingLive] = useState(false);
   const [liveStudentTranscript, setLiveStudentTranscript] = useState<string | null>(null);
   const [liveTutorTranscript, setLiveTutorTranscript] = useState<string | null>(null);
+  const [lastSubtitle, setLastSubtitle] = useState<{ speaker: string; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -107,13 +141,16 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const streamRef = useRef<MediaStream | null>(null);
   const seenSeqRef = useRef<Set<number>>(new Set());
   const loadedSessionRef = useRef<string | null>(null);
-  const toolTurnPendingSyncRef = useRef(false);
   const lastSpokenStudentTranscriptRef = useRef<string | null>(null);
+  const liveTutorTranscriptRef = useRef<string>("");
   const activeResponseRef = useRef(false);
   const pendingResponseCreateRef = useRef<Record<string, unknown> | null>(null);
   const turnQueueRef = useRef<Promise<void>>(Promise.resolve());
   const boardBottomRef = useRef<HTMLDivElement | null>(null);
   const transcriptBottomRef = useRef<HTMLDivElement | null>(null);
+  const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawingInkRef = useRef(false);
+  const problemInputRef = useRef<HTMLInputElement | null>(null);
 
   const applyEventsToBoard = useCallback((events: PersistedVisualEvent[]) => {
     const fresh = events.filter((e) => !seenSeqRef.current.has(e.sequenceNumber));
@@ -122,6 +159,16 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     fresh.forEach((e) => seenSeqRef.current.add(e.sequenceNumber));
     setAllEvents((prev) => [...prev, ...fresh].sort((a, b) => a.sequenceNumber - b.sequenceNumber));
     setLastSeq((prev) => Math.max(prev, ...fresh.map((f) => f.sequenceNumber)));
+
+    // Pin active check question if emitted
+    for (const evt of fresh) {
+      if (evt.eventType === "practice_question") {
+        const prompt = (evt.payload as Record<string, unknown>).prompt;
+        if (typeof prompt === "string" && prompt.trim()) {
+          setPinnedQuestion(prompt.trim());
+        }
+      }
+    }
 
     setBlocks((prev) => {
       let next = [...prev];
@@ -155,10 +202,26 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const loadSession = useCallback(async () => {
     const res = await apiFetch<{ session: SessionDetail }>(`/api/tutor/sessions/${sessionId}`);
     setSession(res.session);
+    if (res.session.pace === "slow" || res.session.pace === "normal" || res.session.pace === "fast") {
+      setPace(res.session.pace);
+    }
     if (res.session.whiteboardState?.snapshot?.blocks) {
       setBlocks(res.session.whiteboardState.snapshot.blocks);
       setHighlightedTarget(res.session.whiteboardState.snapshot.highlightedTarget ?? null);
       setLastSeq(res.session.whiteboardState.lastSequenceNumber);
+      const pinned = res.session.whiteboardState.snapshot.blocks.find(
+        (b) => b.eventType === "practice_question" && b.blockId === "active-check"
+      );
+      if (pinned && typeof pinned.payload?.prompt === "string") {
+        setPinnedQuestion(pinned.payload.prompt);
+      }
+    }
+    if (res.session.messages.length > 0) {
+      const lastMsg = res.session.messages[res.session.messages.length - 1];
+      setLastSubtitle({
+        speaker: lastMsg.role === "student" ? "You" : "TRI Tutor",
+        text: lastMsg.content
+      });
     }
 
     const evRes = await apiFetch<{ events: PersistedVisualEvent[] }>(
@@ -175,6 +238,9 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       }>(`/api/tutor/sessions/${sessionId}/start`, { method: "POST" });
       setSession(started.session);
       applyEventsToBoard(started.visualEvents);
+      if (started.latestSpeech) {
+        setLastSubtitle({ speaker: "TRI Tutor", text: started.latestSpeech });
+      }
     }
   }, [sessionId, applyEventsToBoard]);
 
@@ -184,7 +250,6 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     void loadSession().catch((e) => setErrorMsg(e instanceof Error ? e.message : "Failed to load classroom"));
   }, [sessionId, loadSession]);
 
-  // Elapsed timer while not paused/ended
   useEffect(() => {
     const timer = setInterval(() => {
       if (!isPaused && session?.status !== "ended") setElapsedSec((s) => s + 1);
@@ -192,7 +257,6 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     return () => clearInterval(timer);
   }, [isPaused, session?.status]);
 
-  // Periodically poll missed events on reconnect fallback
   useEffect(() => {
     const poller = setInterval(async () => {
       if (isPaused) return;
@@ -221,9 +285,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   };
 
   const stopSpeakingImmediately = async () => {
-    if (rtcAudioRef.current) {
-      rtcAudioRef.current.muted = true;
-    }
+    if (rtcAudioRef.current) rtcAudioRef.current.muted = true;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
@@ -248,11 +310,20 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     }
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
-    u.rate = session?.pace === "slow" ? 0.88 : session?.pace === "fast" ? 1.15 : 1.0;
+    u.rate = pace === "slow" ? 0.88 : pace === "fast" ? 1.15 : 1.0;
     u.onstart = () => setVoiceState("speaking");
     u.onend = () => setVoiceState("idle");
     u.onerror = () => setVoiceState("idle");
     window.speechSynthesis.speak(u);
+  };
+
+  const cyclePace = async () => {
+    const next = PACE_ORDER[(PACE_ORDER.indexOf(pace) + 1) % PACE_ORDER.length];
+    setPace(next);
+    await apiFetch("/api/student/preferences", {
+      method: "PATCH",
+      body: JSON.stringify({ pace: next })
+    }).catch(() => undefined);
   };
 
   const sendTextTurn = async (text: string, actionHint?: "repeat" | "simpler" | "practice" | "next") => {
@@ -279,6 +350,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       const refreshed = await apiFetch<{ session: SessionDetail }>(`/api/tutor/sessions/${sessionId}`);
       setSession(refreshed.session);
       setLiveStudentTranscript(null);
+      setLastSubtitle({ speaker: "TRI Tutor", text: res.speech });
 
       if (session.mode !== "text") {
         speakBrowserFallback(res.speech);
@@ -296,10 +368,8 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
 
   const startVoiceConnection = async () => {
     if (voiceState === "listening" || voiceState === "connecting" || voiceState === "speaking") {
-      // Stop active recording / close RTC cleanly
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
         recorderRef.current.stop();
-        // Track cleanup happens inside recorder.onstop after flushing the audio blob
         return;
       }
       dcRef.current?.close();
@@ -312,11 +382,13 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       activeResponseRef.current = false;
       pendingResponseCreateRef.current = null;
       lastSpokenStudentTranscriptRef.current = null;
+      liveTutorTranscriptRef.current = "";
       turnQueueRef.current = Promise.resolve();
       setIsStudentSpeakingLive(false);
       setLiveStudentTranscript(null);
       setLiveTutorTranscript(null);
       setVoiceState("idle");
+      setTransportLabel("Ready");
       return;
     }
 
@@ -345,7 +417,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       >(`/api/voice/sessions/${vsRes.voiceSession.id}/credentials`, { method: "POST" });
 
       if (creds.mode === "webrtc_realtime") {
-        setTransportLabel("WebRTC Realtime Voice");
+        setTransportLabel("Live Realtime Voice");
         const pc = new RTCPeerConnection();
         pcRef.current = pc;
 
@@ -383,8 +455,10 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             delta?: string;
             error?: { message?: string };
           };
+
           if (evt.type === "response.created") {
             activeResponseRef.current = true;
+            liveTutorTranscriptRef.current = "";
           } else if (evt.type === "input_audio_buffer.speech_started") {
             setVoiceState("listening");
             setIsStudentSpeakingLive(true);
@@ -394,12 +468,24 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
           } else if (evt.type === "input_audio_buffer.speech_stopped") {
             setIsStudentSpeakingLive(false);
           } else if (evt.type === "conversation.item.input_audio_transcription.delta" && evt.delta) {
-            setLiveStudentTranscript((prev) => (prev ?? "") + evt.delta);
+            setLiveStudentTranscript((prev) => {
+              const next = (prev ?? "") + evt.delta;
+              setLastSubtitle({ speaker: "You", text: next });
+              return next;
+            });
           } else if (evt.type === "conversation.item.input_audio_transcription.completed" && evt.transcript) {
             const clean = evt.transcript.trim();
             setIsStudentSpeakingLive(false);
-            lastSpokenStudentTranscriptRef.current = clean;
-            setLiveStudentTranscript(clean);
+            const langPrefix = (session?.language || "en").split(/[-_]/)[0].toLowerCase();
+            const isLatinSession = langPrefix === "en" || langPrefix === "es" || langPrefix === "fr";
+            if (isLatinSession && !/[a-zA-Z0-9]/.test(clean)) {
+              lastSpokenStudentTranscriptRef.current = null;
+              setLiveStudentTranscript(null);
+            } else {
+              lastSpokenStudentTranscriptRef.current = clean;
+              setLiveStudentTranscript(clean);
+              setLastSubtitle({ speaker: "You", text: clean });
+            }
           } else if (evt.type === "response.output_audio.delta" || evt.type === "response.audio.delta") {
             if (rtcAudioRef.current) rtcAudioRef.current.muted = false;
             setVoiceState("speaking");
@@ -409,20 +495,37 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
               evt.type === "response.audio_transcript.delta") &&
             evt.delta
           ) {
-            setLiveTutorTranscript((prev) => (prev ?? "") + evt.delta);
+            liveTutorTranscriptRef.current += evt.delta;
+            setLiveTutorTranscript(liveTutorTranscriptRef.current);
+            setLastSubtitle({ speaker: "TRI Tutor", text: liveTutorTranscriptRef.current });
           } else if (
             (evt.type === "response.output_audio_transcript.done" ||
               evt.type === "response.audio_transcript.done") &&
             evt.transcript
           ) {
-            setLiveTutorTranscript(evt.transcript.trim());
+            liveTutorTranscriptRef.current = evt.transcript.trim();
+            setLiveTutorTranscript(liveTutorTranscriptRef.current);
+            if (liveTutorTranscriptRef.current) {
+              setLastSubtitle({ speaker: "TRI Tutor", text: liveTutorTranscriptRef.current });
+            }
           } else if (evt.type === "response.done" || evt.type === "response.cancelled") {
             activeResponseRef.current = false;
-            setMicEnabled(true);
             setVoiceState("listening");
             setIsStudentSpeakingLive(false);
-            if (toolTurnPendingSyncRef.current) {
-              toolTurnPendingSyncRef.current = false;
+
+            const spokenStudent = lastSpokenStudentTranscriptRef.current;
+            const spokenTutor = liveTutorTranscriptRef.current.trim();
+            if (spokenStudent || spokenTutor) {
+              lastSpokenStudentTranscriptRef.current = null;
+              liveTutorTranscriptRef.current = "";
+              await apiFetch(`/api/tutor/sessions/${sessionId}/voice-log`, {
+                method: "POST",
+                body: JSON.stringify({
+                  ...(spokenStudent ? { studentText: spokenStudent } : {}),
+                  ...(spokenTutor ? { tutorText: spokenTutor } : {})
+                })
+              }).catch(() => undefined);
+
               const refreshed = await apiFetch<{ session: SessionDetail }>(`/api/tutor/sessions/${sessionId}`).catch(
                 () => null
               );
@@ -431,9 +534,8 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                 setLiveStudentTranscript(null);
                 setLiveTutorTranscript(null);
               }
-            } else {
-              setLiveTutorTranscript((prev) => (prev ? prev : null));
             }
+
             if (pendingResponseCreateRef.current) {
               const nextPayload = pendingResponseCreateRef.current;
               pendingResponseCreateRef.current = null;
@@ -443,74 +545,132 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             setErrorMsg(evt.error.message);
           } else if (evt.type === "response.function_call_arguments.done" && evt.call_id) {
             const callId = evt.call_id;
+            const toolName = evt.name || "draw_on_whiteboard";
             const rawArgs = evt.arguments || "{}";
-            // Serialize voice turns so rapid pauses never send concurrent out-of-order requests
+
             turnQueueRef.current = turnQueueRef.current.then(async () => {
               try {
-                const args = JSON.parse(rawArgs) as { studentQuery?: string };
-                if (!lastSpokenStudentTranscriptRef.current) {
-                  await new Promise((r) => setTimeout(r, 300));
-                }
-                const rawSpoken = lastSpokenStudentTranscriptRef.current;
-                lastSpokenStudentTranscriptRef.current = null;
+                const args = parseToolArgs(rawArgs) as {
+                  clearBoard?: boolean;
+                  phase?: string;
+                  activeQuestion?: string;
+                  visualEvents?: unknown[];
+                  studentQuestion?: string;
+                  studentQuery?: string;
+                };
 
-                // Ignore pure non-Latin ASR noise when the lesson is in English/Spanish/French
-                const langPrefix = (session?.language || "en").split(/[-_]/)[0].toLowerCase();
-                const isLatinSession = langPrefix === "en" || langPrefix === "es" || langPrefix === "fr";
-                if (rawSpoken && isLatinSession && !/[a-zA-Z0-9]/.test(rawSpoken)) {
-                  setLiveStudentTranscript(null);
-                  setErrorMsg("Didn't catch that clearly in English — please speak again.");
+                if (toolName === "draw_on_whiteboard") {
+                  const res = await apiFetch<{ visualEvents: PersistedVisualEvent[]; drawnCount: number }>(
+                    `/api/tutor/sessions/${sessionId}/board/draw`,
+                    {
+                      method: "POST",
+                      body: JSON.stringify({
+                        clearBoard: Boolean(args.clearBoard),
+                        phase: args.phase,
+                        activeQuestion: args.activeQuestion,
+                        visualEvents: Array.isArray(args.visualEvents) ? args.visualEvents : []
+                      })
+                    }
+                  );
+                  setHistoryCutoffSeq(null);
+                  applyEventsToBoard(res.visualEvents);
+                  if (args.activeQuestion) setPinnedQuestion(args.activeQuestion);
+                  if (args.phase) {
+                    setSession((prev) =>
+                      prev && prev.state
+                        ? { ...prev, state: { ...prev.state, currentPhase: args.phase! } }
+                        : prev
+                    );
+                  }
+                  const hasFailure = res.drawnCount === 0;
                   dc.send(
                     JSON.stringify({
                       type: "conversation.item.create",
                       item: {
                         type: "function_call_output",
                         call_id: callId,
-                        output: JSON.stringify({
-                          groundedAnswer: "I didn't catch that clearly. Could you repeat your question?"
-                        })
+                        output: JSON.stringify(
+                          hasFailure
+                            ? {
+                                ok: false,
+                                drawnCount: 0,
+                                error:
+                                  "No valid visual blocks were drawn. Ensure each item in visualEvents has valid type and payload (e.g. svg_diagram with svgMarkup, diagram with nodes/edges, table with headers/rows, or heading with text)."
+                              }
+                            : { ok: true, drawnCount: res.visualEvents.length }
+                        )
+                      }
+                    })
+                  );
+                  safeSendResponseCreate(dc, {
+                    tool_choice: hasFailure ? "auto" : "none"
+                  });
+                } else if (toolName === "escalate_unverified_question") {
+                  const q = args.studentQuestion || lastSpokenStudentTranscriptRef.current || "";
+                  if (q) {
+                    await apiFetch(`/api/tutor/sessions/${sessionId}/voice-log`, {
+                      method: "POST",
+                      body: JSON.stringify({ escalateQuestion: q })
+                    }).catch(() => undefined);
+                  }
+                  dc.send(
+                    JSON.stringify({
+                      type: "conversation.item.create",
+                      item: {
+                        type: "function_call_output",
+                        call_id: callId,
+                        output: JSON.stringify({ escalated: true })
                       }
                     })
                   );
                   safeSendResponseCreate(dc, {
                     tool_choice: "none",
-                    instructions: "Politely say you didn't catch that clearly and ask the student to repeat."
+                    instructions:
+                      "Politely tell the student this question is not in the approved course material and you have logged it for their instructor."
                   });
-                  return;
-                }
-
-                const spokenText = rawSpoken || args.studentQuery || "";
-                if (spokenText) {
-                  setLiveStudentTranscript(spokenText);
-                }
-                const turn = await apiFetch<{ speech: string; visualEvents: PersistedVisualEvent[] }>(
-                  `/api/tutor/sessions/${sessionId}/message`,
-                  {
-                    method: "POST",
-                    body: JSON.stringify({ text: spokenText, inputMode: "voice" })
-                  }
-                );
-                // Update whiteboard BEFORE instructing Realtime to speak the grounded answer
-                toolTurnPendingSyncRef.current = true;
-                applyEventsToBoard(turn.visualEvents);
-                setLiveTutorTranscript("");
-
-                dc.send(
-                  JSON.stringify({
-                    type: "conversation.item.create",
-                    item: {
-                      type: "function_call_output",
-                      call_id: callId,
-                      output: JSON.stringify({ groundedAnswer: turn.speech })
+                } else {
+                  const turn = await apiFetch<{ speech: string; visualEvents: PersistedVisualEvent[] }>(
+                    `/api/tutor/sessions/${sessionId}/message`,
+                    {
+                      method: "POST",
+                      body: JSON.stringify({
+                        text: lastSpokenStudentTranscriptRef.current || args.studentQuery || "",
+                        inputMode: "voice"
+                      })
                     }
-                  })
-                );
-                safeSendResponseCreate(dc, {
-                  tool_choice: "none",
-                  instructions: `Deliver ONLY this verified tutor response naturally and almost verbatim in your voice, without adding outside facts or changing topics: "${turn.speech}"`
-                });
+                  );
+                  applyEventsToBoard(turn.visualEvents);
+                  dc.send(
+                    JSON.stringify({
+                      type: "conversation.item.create",
+                      item: {
+                        type: "function_call_output",
+                        call_id: callId,
+                        output: JSON.stringify({ groundedAnswer: turn.speech })
+                      }
+                    })
+                  );
+                  safeSendResponseCreate(dc, {
+                    tool_choice: "none",
+                    instructions: `Deliver ONLY this verified tutor response naturally: "${turn.speech}"`
+                  });
+                }
               } catch (err) {
-                setErrorMsg(err instanceof Error ? err.message : "Failed to fetch grounded answer.");
+                const msg = err instanceof Error ? err.message : "Failed to update whiteboard.";
+                setErrorMsg(msg);
+                if (dc.readyState === "open") {
+                  dc.send(
+                    JSON.stringify({
+                      type: "conversation.item.create",
+                      item: {
+                        type: "function_call_output",
+                        call_id: callId,
+                        output: JSON.stringify({ ok: false, error: msg })
+                      }
+                    })
+                  );
+                  safeSendResponseCreate(dc, { tool_choice: "none" });
+                }
               }
             });
           }
@@ -534,8 +694,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
         await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
         setVoiceState("listening");
       } else {
-        // Fallback push-to-talk MediaRecorder -> Whisper STT + Orchestrator + OpenAI TTS MP3
-        setTransportLabel(`Fallback STT/TTS (${creds.reason})`);
+        setTransportLabel("Push-to-Talk STT/TTS");
         const recorder = new MediaRecorder(micStream);
         recorderRef.current = recorder;
         const chunks: BlobPart[] = [];
@@ -546,7 +705,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
         recorder.onstop = async () => {
           const mimeType = recorder.mimeType || "audio/webm";
           setMicEnabled(false);
-      streamRef.current?.getTracks().forEach((t) => t.stop());
+          streamRef.current?.getTracks().forEach((t) => t.stop());
           streamRef.current = null;
           recorderRef.current = null;
 
@@ -554,7 +713,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
           try {
             const blob = new Blob(chunks, { type: mimeType });
             if (blob.size < 200) {
-              setErrorMsg("No audio captured — click Speak, talk into your mic, then click Stop Mic / Send.");
+              setErrorMsg("No audio captured — click Speak, talk into your mic, then click Stop.");
               setVoiceState("idle");
               return;
             }
@@ -601,6 +760,72 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       setErrorMsg(err instanceof Error ? err.message : "Microphone permission denied or voice unavailable.");
       setVoiceState("failed");
     }
+  };
+
+  const handleUploadProblem = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : null;
+      if (!dataUrl) return;
+      setUploadedProblemImage(dataUrl);
+      if (dcRef.current && dcRef.current.readyState === "open") {
+        dcRef.current.send(
+          JSON.stringify({
+            type: "conversation.item.create",
+            item: {
+              type: "message",
+              role: "user",
+              content: [
+                { type: "input_image", image_url: dataUrl },
+                {
+                  type: "input_text",
+                  text: "I uploaded an image of a problem/code I am working on. Please examine it and guide me using our approved lesson concepts."
+                }
+              ]
+            }
+          })
+        );
+        safeSendResponseCreate(dcRef.current, { tool_choice: "auto" });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Freehand pencil annotation handlers
+  const handleInkDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!pencilActive || !inkCanvasRef.current) return;
+    const canvas = inkCanvasRef.current;
+    const rect = canvas.getBoundingClientRect();
+    if (canvas.width !== Math.round(rect.width) || canvas.height !== Math.round(rect.height)) {
+      canvas.width = Math.round(rect.width);
+      canvas.height = Math.round(rect.height);
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    drawingInkRef.current = true;
+    ctx.strokeStyle = "#2563eb";
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top);
+  };
+
+  const handleInkMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!drawingInkRef.current || !inkCanvasRef.current) return;
+    const canvas = inkCanvasRef.current;
+    const rect = canvas.getBoundingClientRect();
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.lineTo(e.clientX - rect.left, e.clientY - rect.top);
+    ctx.stroke();
+    setHasInk(true);
+  };
+
+  const clearInk = () => {
+    if (!inkCanvasRef.current) return;
+    const ctx = inkCanvasRef.current.getContext("2d");
+    ctx?.clearRect(0, 0, inkCanvasRef.current.width, inkCanvasRef.current.height);
+    setHasInk(false);
   };
 
   const startPracticeQuiz = async () => {
@@ -653,7 +878,6 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     if (historyCutoffSeq === null) {
       computed = blocks;
     } else {
-      // Replay up to selected event sequence for revisiting earlier board states
       const subset = allEvents.filter((e) => e.sequenceNumber <= historyCutoffSeq);
       const out: BoardBlockSnapshot[] = [];
       for (const evt of subset) {
@@ -670,19 +894,24 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       computed = out;
     }
 
-    if (focusLatestOnly && historyCutoffSeq === null && computed.length > 0) {
+    // Hide the pinned active-check duplicate block if pinnedQuestion is shown above
+    const filtered = pinnedQuestion
+      ? computed.filter((b) => !(b.eventType === "practice_question" && b.blockId === "active-check"))
+      : computed;
+
+    if (focusLatestOnly && historyCutoffSeq === null && filtered.length > 0) {
       let lastHeadingIdx = -1;
-      for (let i = computed.length - 1; i >= 0; i--) {
-        if (computed[i].eventType === "heading") {
+      for (let i = filtered.length - 1; i >= 0; i--) {
+        if (filtered[i].eventType === "heading") {
           lastHeadingIdx = i;
           break;
         }
       }
-      return lastHeadingIdx >= 0 ? computed.slice(lastHeadingIdx) : computed.slice(-4);
+      return lastHeadingIdx >= 0 ? filtered.slice(lastHeadingIdx) : filtered.slice(-4);
     }
 
-    return computed;
-  }, [blocks, historyCutoffSeq, allEvents, focusLatestOnly]);
+    return filtered;
+  }, [blocks, historyCutoffSeq, allEvents, focusLatestOnly, pinnedQuestion]);
 
   useEffect(() => {
     if (historyCutoffSeq === null) {
@@ -692,47 +921,111 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
 
   useEffect(() => {
     transcriptBottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [session?.messages.length, isStudentSpeakingLive, liveStudentTranscript, liveTutorTranscript]);
+  }, [session?.messages.length, isStudentSpeakingLive, liveStudentTranscript, liveTutorTranscript, transcriptOpen]);
 
   const mins = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
   const secs = String(elapsedSec % 60).padStart(2, "0");
+  const messageCount = session?.messages.length ?? 0;
+  const activeSubtitle = liveTutorTranscript
+    ? { speaker: "TRI Tutor", text: liveTutorTranscript }
+    : liveStudentTranscript
+      ? { speaker: "You", text: liveStudentTranscript }
+      : isStudentSpeakingLive
+        ? { speaker: "You", text: "Listening to you..." }
+        : voiceState === "processing"
+          ? { speaker: "TRI Tutor", text: "Thinking..." }
+          : lastSubtitle;
+
+  const isMicActive = voiceState === "listening" || voiceState === "connecting" || voiceState === "speaking";
 
   return (
-    <div ref={rootRef} className="flex min-h-screen flex-col bg-slate-100 md:h-screen md:overflow-hidden">
+    <div ref={rootRef} className="flex h-screen flex-col overflow-hidden bg-white">
       <audio ref={rtcAudioRef} autoPlay playsInline className="hidden" />
-      {/* Top Header */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3">
+      <input
+        ref={problemInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) handleUploadProblem(f);
+          e.target.value = "";
+        }}
+      />
+
+      {/* TOP HEADER BAR (Crimsora-inspired) */}
+      <header className="fw-no-print flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
         <div className="flex items-center gap-3">
           <Link href="/learn" className="flex items-center gap-2 text-slate-900">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
               <Sparkles size={16} />
             </div>
-            <span className="text-sm font-extrabold tracking-tight">TRI Tutor</span>
           </Link>
-          <span className="text-slate-300">|</span>
           <div>
-            <div className="text-sm font-bold text-slate-900">{session?.topic.title ?? "Loading..."}</div>
+            <div className="text-sm font-extrabold leading-tight text-slate-900">
+              {session?.topic.title ?? "Loading..."}
+            </div>
             <div className="text-[11px] text-slate-500">
-              {session?.topic.subject} · Stage {session?.state?.currentStep ?? 1}/{session?.state?.totalSteps ?? 5} ({session?.state?.currentPhase ?? "hook"})
+              {session?.topic.subject} · {session?.topic.difficulty}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 text-xs">
-          <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono font-bold text-slate-700">
-            {mins}:{secs}
-          </span>
-          <span className={`rounded-full px-3 py-1 font-bold capitalize ${VOICE_BADGE_COLORS[voiceState]}`}>
-            Voice: {voiceState}
-          </span>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
             type="button"
-            onClick={() => rootRef.current?.requestFullscreen().catch(() => undefined)}
-            className="fw-btn-secondary px-2.5 py-1.5 text-xs"
-            title="Fullscreen"
+            onClick={() => setTranscriptOpen((p) => !p)}
+            className={`relative inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 font-semibold transition ${
+              transcriptOpen
+                ? "border-blue-500 bg-blue-50 text-blue-700"
+                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+            title="Toggle Transcript"
           >
-            <Maximize2 size={14} />
+            <MessageSquare size={15} />
+            <span className="rounded-full bg-blue-600 px-1.5 py-0.2 text-[10px] font-bold text-white">
+              {messageCount}
+            </span>
           </button>
+
+          <span className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono font-semibold text-slate-700">
+            {mins}:{secs} / 30:00
+          </span>
+
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="fw-btn-secondary px-3 py-1.5 text-xs"
+          >
+            <Download size={14} /> Export PDF
+          </button>
+
+          <button
+            type="button"
+            onClick={() => problemInputRef.current?.click()}
+            className="fw-btn-secondary px-3 py-1.5 text-xs"
+          >
+            <Camera size={14} /> Upload Problem
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void cyclePace()}
+            className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 font-semibold text-amber-800 transition hover:bg-amber-100"
+            title="Click to switch pace"
+          >
+            Pace: {pace}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsPaused((p) => !p)}
+            className="fw-btn-secondary px-2.5 py-1.5 text-xs"
+            title={isPaused ? "Resume Timer" : "Pause Timer"}
+          >
+            <PauseCircle size={14} /> {isPaused ? "Resume" : "Pause"}
+          </button>
+
           <button
             type="button"
             onClick={async () => {
@@ -742,107 +1035,359 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
               await apiFetch(`/api/tutor/sessions/${sessionId}/end`, { method: "POST" }).catch(() => undefined);
               router.push("/learn/progress");
             }}
-            className="fw-btn-secondary px-3 py-1.5 text-xs text-red-600"
+            className="rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 font-semibold text-red-700 transition hover:bg-red-100"
           >
-            End Lesson
+            End
           </button>
         </div>
       </header>
 
-      {/* Main Split Workspace */}
-      <div className="grid flex-1 gap-4 p-4 md:min-h-0 md:grid-cols-12">
-        {/* LEFT / CENTER: Interactive Whiteboard */}
-        <section className="flex flex-col gap-3 md:col-span-8 md:min-h-0">
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-xs">
-            <div className="flex items-center gap-2 font-semibold text-slate-700">
-              <Volume2 size={14} className="text-blue-600" />
-              <span>{transportLabel}</span>
-            </div>
-            {allEvents.length > 0 ? (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setFocusLatestOnly((p) => !p)}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
-                    focusLatestOnly
-                      ? "border-blue-500 bg-blue-50 text-blue-700"
-                      : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                  }`}
-                >
-                  {focusLatestOnly ? "Current Board" : "Full History"}
-                </button>
-                <span className="text-slate-500">Board Step:</span>
-                <select
-                  value={historyCutoffSeq ?? ""}
-                  onChange={(e) => setHistoryCutoffSeq(e.target.value ? Number(e.target.value) : null)}
-                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs"
-                >
-                  <option value="">Live (Step #{lastSeq})</option>
-                  {allEvents.map((e) => (
-                    <option key={e.id} value={e.sequenceNumber}>
-                      #{e.sequenceNumber} · {e.eventType}
-                    </option>
-                  ))}
-                </select>
-              </div>
+      {/* HORIZONTAL STAGE PROGRESS PILLS */}
+      <div className="fw-no-print flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {STAGES.map((st) => {
+            const isCurrent = session?.state?.currentPhase === st.id;
+            return (
+              <span
+                key={st.id}
+                className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                  isCurrent
+                    ? "bg-slate-900 text-white shadow-sm"
+                    : "border border-slate-200 bg-white text-slate-500"
+                }`}
+              >
+                {st.label}
+              </span>
+            );
+          })}
+        </div>
+        <div className="shrink-0 font-mono text-xs font-semibold text-slate-500">
+          {session?.state?.currentStep ?? 1}/{session?.state?.totalSteps ?? 7}
+        </div>
+      </div>
+
+      {/* FULL-WIDTH WIDESCREEN WHITEBOARD + OPTIONAL DOCKED TRANSCRIPT */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <div
+          className="fw-print-board relative flex-1 min-w-0 overflow-y-auto px-5 pb-32 pt-4"
+          style={{
+            backgroundColor: "#ffffff",
+            backgroundImage:
+              "linear-gradient(to right, #f1f5f9 1px, transparent 1px), linear-gradient(to bottom, #f1f5f9 1px, transparent 1px)",
+            backgroundSize: "24px 24px"
+          }}
+        >
+          {/* LEFT-ALIGNED FULL-WIDTH WIDESCREEN WHITEBOARD SURFACE */}
+          <div className="relative w-full">
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+              {/* Pinned Yellow Comprehension Check Banner */}
+              {pinnedQuestion ? (
+                <div className="flex min-w-[260px] flex-1 items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs shadow-sm">
+                  <div className="flex items-center gap-2.5 font-semibold text-amber-950">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-amber-400 text-[11px] font-extrabold text-amber-950">
+                      Q
+                    </span>
+                    <span>{pinnedQuestion}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPinnedQuestion(null)}
+                    className="rounded-lg p-1 text-amber-700 hover:bg-amber-200/60"
+                    title="Dismiss question"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ) : (
+                <div />
+              )}
+
+              {/* FLOATING TOP-RIGHT BOARD TOOLBAR */}
+              <div className="fw-no-print relative ml-auto flex shrink-0 flex-col items-end gap-2">
+          <div className="flex items-center gap-1 rounded-2xl border border-slate-200 bg-white/95 p-1.5 shadow-md backdrop-blur">
+            <button
+              type="button"
+              onClick={() => setPencilActive((p) => !p)}
+              className={`rounded-xl p-2 transition ${
+                pencilActive ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-100"
+              }`}
+              title="Toggle Sketch Pen"
+            >
+              <Pencil size={15} />
+            </button>
+            {hasInk ? (
+              <button
+                type="button"
+                onClick={clearInk}
+                className="rounded-xl p-2 text-red-600 hover:bg-red-50"
+                title="Clear Sketch Ink"
+              >
+                <Eraser size={15} />
+              </button>
             ) : null}
+            <button
+              type="button"
+              onClick={() => setAddingNote((p) => !p)}
+              className={`rounded-xl p-2 transition ${
+                addingNote ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-100"
+              }`}
+              title="Add Text Note"
+            >
+              <Type size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setFocusLatestOnly((p) => !p)}
+              className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold transition ${
+                focusLatestOnly ? "bg-blue-50 text-blue-700" : "text-slate-600 hover:bg-slate-100"
+              }`}
+              title="Toggle Current Board vs Full History"
+            >
+              <History size={14} className="inline mr-1" />
+              {focusLatestOnly ? "Current" : "All"}
+            </button>
+            <button
+              type="button"
+              onClick={() => rootRef.current?.requestFullscreen().catch(() => undefined)}
+              className="rounded-xl p-2 text-slate-600 hover:bg-slate-100"
+              title="Fullscreen"
+            >
+              <Maximize2 size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setToolsOpen((p) => !p)}
+              className={`rounded-xl p-2 transition ${
+                toolsOpen ? "bg-blue-50 text-blue-700" : "text-slate-600 hover:bg-slate-100"
+              }`}
+              title="Board Tools & Practice"
+            >
+              <Wrench size={15} />
+            </button>
           </div>
 
-          <div className="fw-card min-h-[420px] flex-1 overflow-y-auto p-4 md:min-h-0">
-            <WhiteboardRenderer blocks={visibleBlocks} highlightedTarget={highlightedTarget} />
-            <div ref={boardBottomRef} />
+                {toolsOpen ? (
+                  <div className="absolute right-0 top-12 z-30 w-64 space-y-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 text-xs shadow-lg">
+              {allEvents.length > 0 ? (
+                <div>
+                  <label className="mb-1 block font-bold text-slate-700">Replay Board Step</label>
+                  <select
+                    value={historyCutoffSeq ?? ""}
+                    onChange={(e) => setHistoryCutoffSeq(e.target.value ? Number(e.target.value) : null)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs"
+                  >
+                    <option value="">Live (Step #{lastSeq})</option>
+                    {allEvents.map((e) => (
+                      <option key={e.id} value={e.sequenceNumber}>
+                        #{e.sequenceNumber} · {e.eventType}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
+              <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    void startPracticeQuiz();
+                  }}
+                  className="fw-btn-primary w-full py-1.5 text-xs"
+                >
+                  Practice This Lesson
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    void sendTextTurn("Please explain that more simply.", "simpler");
+                  }}
+                  className="fw-btn-secondary w-full py-1.5 text-xs"
+                >
+                  Explain Simpler
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    void sendTextTurn("Can you repeat that step?", "repeat");
+                  }}
+                  className="fw-btn-secondary w-full py-1.5 text-xs"
+                >
+                  Repeat Step
+                </button>
+                <Link href="/learn/history" className="fw-btn-secondary w-full py-1.5 text-xs">
+                  <HelpCircle size={13} /> Instructor Q&amp;A History
+                </Link>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
 
-            {quizState ? (
-              <div className="mt-6 rounded-2xl border border-blue-200 bg-blue-50/40 p-5">
-                <div className="mb-3 flex items-center justify-between">
-                  <h3 className="text-sm font-extrabold text-slate-900">Guided Practice Check</h3>
+          {/* Add Note Inline Prompt */}
+          {addingNote ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!noteDraft.trim()) return;
+                setStickyNotes((prev) => [...prev, { id: String(Date.now()), text: noteDraft.trim() }]);
+                setNoteDraft("");
+                setAddingNote(false);
+              }}
+              className="fw-no-print mb-4 flex gap-2 rounded-2xl border border-blue-200 bg-blue-50/70 p-3"
+            >
+              <input
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                placeholder="Type a sticky note on the whiteboard..."
+                className="fw-input bg-white text-xs"
+                autoFocus
+              />
+              <button type="submit" className="fw-btn-primary px-3 py-1.5 text-xs">
+                Pin Note
+              </button>
+            </form>
+          ) : null}
+
+          {/* Student Sticky Notes */}
+          {stickyNotes.length > 0 ? (
+            <div className="mb-4 flex flex-wrap gap-2">
+              {stickyNotes.map((n) => (
+                <div
+                  key={n.id}
+                  className="inline-flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-950 shadow-sm"
+                >
+                  <span>{n.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setStickyNotes((prev) => prev.filter((x) => x.id !== n.id))}
+                    className="text-amber-700 hover:text-amber-950"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          {/* Uploaded Problem Image Preview */}
+          {uploadedProblemImage ? (
+            <div className="mb-4 rounded-2xl border border-blue-200 bg-white p-4 shadow-sm">
+              <div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-700">
+                <span>Uploaded Student Problem</span>
+                <button
+                  type="button"
+                  onClick={() => setUploadedProblemImage(null)}
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={uploadedProblemImage}
+                alt="Uploaded problem"
+                className="max-h-64 rounded-xl border border-slate-200 object-contain"
+              />
+            </div>
+          ) : null}
+
+          {/* Main Whiteboard Blocks */}
+          <div className="relative rounded-3xl border border-slate-200/90 bg-white/95 p-6 shadow-sm">
+            <WhiteboardRenderer blocks={visibleBlocks} highlightedTarget={highlightedTarget} />
+
+            {/* Freehand Sketch Overlay */}
+            <canvas
+              ref={inkCanvasRef}
+              onPointerDown={handleInkDown}
+              onPointerMove={handleInkMove}
+              onPointerUp={() => {
+                drawingInkRef.current = false;
+              }}
+              onPointerLeave={() => {
+                drawingInkRef.current = false;
+              }}
+              className={`absolute inset-0 h-full w-full rounded-3xl ${
+                pencilActive ? "cursor-crosshair pointer-events-auto" : "pointer-events-none"
+              }`}
+            />
+          </div>
+
+          {/* Interactive Practice Quiz Panel */}
+          {quizState ? (
+            <div className="mt-6 rounded-2xl border border-blue-200 bg-white p-5 shadow-sm">
+              <div className="mb-3 flex items-center justify-between">
+                <h3 className="text-sm font-extrabold text-slate-900">Guided Practice Check</h3>
+                <div className="flex items-center gap-2">
                   {quizState.submittedScore !== undefined && quizState.submittedScore !== null ? (
                     <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-700">
                       Score: {quizState.submittedScore}% ({quizState.passed ? "Passed" : "Needs Review"})
                     </span>
                   ) : null}
-                </div>
-                <div className="space-y-4">
-                  {quizState.questions.map((q) => (
-                    <div key={q.id} className="rounded-xl border border-slate-200 bg-white p-4 text-xs">
-                      <div className="font-bold text-slate-900">{q.prompt}</div>
-                      <div className="mt-2 flex gap-2">
-                        <input
-                          value={quizState.responses[q.id] ?? ""}
-                          onChange={(e) =>
-                            setQuizState((p) =>
-                              p ? { ...p, responses: { ...p.responses, [q.id]: e.target.value } } : null
-                            )
-                          }
-                          placeholder="Type your answer..."
-                          className="fw-input"
-                        />
-                        <button type="button" onClick={() => void submitQuizAnswer(q.id)} className="fw-btn-secondary px-3">
-                          Check
-                        </button>
-                      </div>
-                      {quizState.feedback[q.id] ? (
-                        <div className="mt-2 text-blue-700">{quizState.feedback[q.id]}</div>
-                      ) : null}
-                    </div>
-                  ))}
-                  <button type="button" onClick={() => void finalizeQuiz()} className="fw-btn-primary text-xs">
-                    <CheckCircle2 size={14} /> Submit Practice Assessment
+                  <button
+                    type="button"
+                    onClick={() => setQuizState(null)}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                  >
+                    <X size={15} />
                   </button>
                 </div>
               </div>
-            ) : null}
-          </div>
-        </section>
-
-        {/* RIGHT PANEL: Conversation & Lesson Outline */}
-        <aside className="flex flex-col gap-4 md:col-span-4 md:min-h-0">
-          <div className="fw-card flex min-h-[260px] flex-1 flex-col p-4 md:min-h-0">
-            <div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase text-slate-500">
-              <MessageSquare size={14} className="text-blue-600" />
-              Live Conversation Transcript
+              <div className="space-y-4">
+                {quizState.questions.map((q) => (
+                  <div key={q.id} className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 text-xs">
+                    <div className="font-bold text-slate-900">{q.prompt}</div>
+                    <div className="mt-2 flex gap-2">
+                      <input
+                        value={quizState.responses[q.id] ?? ""}
+                        onChange={(e) =>
+                          setQuizState((p) =>
+                            p ? { ...p, responses: { ...p.responses, [q.id]: e.target.value } } : null
+                          )
+                        }
+                        placeholder="Type your answer..."
+                        className="fw-input"
+                      />
+                      <button type="button" onClick={() => void submitQuizAnswer(q.id)} className="fw-btn-secondary px-3">
+                        Check
+                      </button>
+                    </div>
+                    {quizState.feedback[q.id] ? (
+                      <div className="mt-2 text-blue-700">{quizState.feedback[q.id]}</div>
+                    ) : null}
+                  </div>
+                ))}
+                <button type="button" onClick={() => void finalizeQuiz()} className="fw-btn-primary text-xs">
+                  <CheckCircle2 size={14} /> Submit Practice Assessment
+                </button>
+              </div>
             </div>
-            <div className="flex-1 space-y-2.5 overflow-y-auto pr-1 text-xs">
+          ) : null}
+
+          <div ref={boardBottomRef} />
+        </div>
+        </div>
+
+        {/* DOCKED RIGHT TRANSCRIPT DRAWER (never overlaps whiteboard) */}
+        {transcriptOpen ? (
+          <aside className="fw-no-print flex w-96 max-w-full shrink-0 flex-col border-l border-slate-200 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase text-slate-600">
+                <MessageSquare size={14} className="text-blue-600" />
+                Live Conversation Transcript
+              </div>
+              <button
+                type="button"
+                onClick={() => setTranscriptOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-4 pb-24 text-xs">
               {(session?.messages ?? []).map((m) => (
                 <div
                   key={m.id}
@@ -863,71 +1408,65 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                   <div className="mb-0.5 text-[10px] font-bold uppercase opacity-75">
                     {isStudentSpeakingLive ? "You (Speaking live...)" : "You (Live)"}
                   </div>
-                  <div className="leading-relaxed">
-                    {liveStudentTranscript || "Listening to your voice..."}
-                  </div>
+                  <div className="leading-relaxed">{liveStudentTranscript || "Listening to your voice..."}</div>
                 </div>
               ) : null}
               {liveTutorTranscript !== null ? (
                 <div className="mr-6 rounded-xl border border-blue-200 bg-blue-50/60 p-3 text-slate-800">
-                  <div className="mb-0.5 text-[10px] font-bold uppercase text-blue-600">
-                    TRI Tutor (Speaking live)
-                  </div>
-                  <div className="leading-relaxed">
-                    {liveTutorTranscript || "Preparing grounded explanation..."}
-                  </div>
+                  <div className="mb-0.5 text-[10px] font-bold uppercase text-blue-600">TRI Tutor (Speaking)</div>
+                  <div className="leading-relaxed">{liveTutorTranscript || "Speaking..."}</div>
                 </div>
               ) : null}
               <div ref={transcriptBottomRef} />
             </div>
-          </div>
-
-          <div className="fw-card shrink-0 max-h-[220px] overflow-y-auto p-4 text-xs">
-            <div className="mb-2 font-bold uppercase text-slate-500">Lesson Navigation</div>
-            <div className="space-y-1.5">
-              {(session?.lesson?.outlines ?? []).map((o) => {
-                const isCurrent = session?.state?.currentPhase === o.phase;
-                return (
-                  <div
-                    key={o.id}
-                    className={`rounded-lg px-2.5 py-2 ${
-                      isCurrent ? "bg-blue-50 font-bold text-blue-700" : "text-slate-600"
-                    }`}
-                  >
-                    {o.phase.toUpperCase()} — {o.title}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </aside>
+          </aside>
+        ) : null}
       </div>
 
-      {/* Bottom Controls Dock */}
-      <footer className="border-t border-slate-200 bg-white px-5 py-3">
+      {/* FLOATING CRIMSORA-STYLE BOTTOM VOICE PILL */}
+      <div className="fw-no-print pointer-events-none fixed inset-x-0 bottom-4 z-30 flex flex-col items-center px-4">
         {errorMsg ? (
-          <div className="mb-2 rounded-lg bg-red-50 px-3 py-1.5 text-xs text-red-700">{errorMsg}</div>
+          <div className="pointer-events-auto mb-2 max-w-2xl rounded-xl border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs text-red-700 shadow">
+            {errorMsg}
+          </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => void startVoiceConnection()}
-            className={`fw-btn-primary px-4 ${
-              voiceState === "listening" || voiceState === "speaking" ? "bg-red-600 hover:bg-red-700" : ""
-            }`}
-          >
-            {voiceState === "listening" || voiceState === "speaking" ? <MicOff size={16} /> : <Mic size={16} />}
-            {voiceState === "listening" || voiceState === "speaking" ? "Stop Mic / Send" : "Speak"}
-          </button>
+        {activeSubtitle && activeSubtitle.text ? (
+          <div className="pointer-events-auto mb-2 max-w-3xl rounded-xl border border-slate-700/70 bg-slate-900/90 px-4 py-2 text-center text-xs leading-relaxed text-white shadow-lg backdrop-blur">
+            <span className="mr-1.5 font-bold text-sky-300">{activeSubtitle.speaker}:</span>
+            <span>{activeSubtitle.text}</span>
+          </div>
+        ) : null}
 
-          <button
-            type="button"
-            onClick={() => void stopSpeakingImmediately()}
-            className="fw-btn-secondary border-orange-300 text-orange-700"
-          >
-            <Square size={14} /> Interrupt
-          </button>
+        <div className="pointer-events-auto flex w-full max-w-3xl flex-wrap items-center gap-2.5 rounded-2xl border border-slate-200 bg-white/95 px-3.5 py-2 shadow-xl backdrop-blur">
+          <div className="flex items-center gap-2">
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                voiceState === "speaking" || voiceState === "listening"
+                  ? "bg-emerald-500 animate-pulse"
+                  : voiceState === "connecting" || voiceState === "processing"
+                    ? "bg-amber-500 animate-pulse"
+                    : voiceState === "failed"
+                      ? "bg-red-500"
+                      : "bg-slate-400"
+              }`}
+            />
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
+              {voiceState === "idle" ? transportLabel : voiceState}
+            </span>
+          </div>
+
+          {voiceState === "speaking" || voiceState === "listening" ? (
+            <div className="flex h-4 items-center gap-0.5" aria-hidden="true">
+              {[0, 150, 300, 100].map((delay, i) => (
+                <span
+                  key={i}
+                  className="fw-wave-bar h-3.5 w-0.5 rounded-full bg-blue-600"
+                  style={{ animationDelay: `${delay}ms` }}
+                />
+              ))}
+            </div>
+          ) : null}
 
           <form
             onSubmit={(e) => {
@@ -936,61 +1475,51 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
               setInputText("");
               void sendTextTurn(q);
             }}
-            className="flex flex-1 min-w-[220px] gap-2"
+            className="flex min-w-[180px] flex-1 items-center gap-1.5"
           >
             <input
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Interrupt, ask a question, or answer your tutor..."
-              className="fw-input"
+              placeholder="Type here if you can't speak."
+              className="w-full rounded-xl border border-blue-200 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
               disabled={busy}
             />
-            <button type="submit" disabled={busy || !inputText.trim()} className="fw-btn-primary px-4">
+            <button
+              type="submit"
+              disabled={busy || !inputText.trim()}
+              className="rounded-xl p-2 text-blue-600 transition hover:bg-blue-50 disabled:opacity-40"
+              title="Send message"
+            >
               <Send size={15} />
             </button>
           </form>
 
-          <div className="flex flex-wrap gap-1.5 text-xs">
+          {voiceState === "speaking" ? (
             <button
               type="button"
-              disabled={busy}
-              onClick={() => void sendTextTurn("Please explain that more simply.", "simpler")}
-              className="fw-btn-secondary px-3 py-1.5 text-xs"
+              onClick={() => void stopSpeakingImmediately()}
+              className="rounded-xl border border-orange-200 bg-orange-50 px-2.5 py-1.5 text-xs font-semibold text-orange-700 hover:bg-orange-100"
+              title="Interrupt tutor"
             >
-              Explain Simpler
+              <Square size={12} className="inline mr-1" /> Interrupt
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void sendTextTurn("Can you repeat that step?", "repeat")}
-              className="fw-btn-secondary px-3 py-1.5 text-xs"
-            >
-              Repeat
-            </button>
-            <button
-              type="button"
-              onClick={() => void startPracticeQuiz()}
-              className="fw-btn-secondary px-3 py-1.5 text-xs"
-            >
-              Practice This
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsPaused((p) => !p)}
-              className="fw-btn-secondary px-3 py-1.5 text-xs"
-            >
-              <PauseCircle size={14} /> {isPaused ? "Resume" : "Pause"}
-            </button>
-            <Link
-              href="/learn/history"
-              className="fw-btn-secondary px-3 py-1.5 text-xs"
-              title="View instructor answers"
-            >
-              <HelpCircle size={14} /> Help
-            </Link>
-          </div>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => void startVoiceConnection()}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              isMicActive
+                ? "bg-red-600 text-white hover:bg-red-700"
+                : "bg-blue-600 text-white hover:bg-blue-700"
+            }`}
+            title={isMicActive ? "Stop Mic" : "Start Live Voice"}
+          >
+            {isMicActive ? <MicOff size={15} /> : <Mic size={15} />}
+            <span className="hidden sm:inline">{isMicActive ? "Stop" : "Speak"}</span>
+          </button>
         </div>
-      </footer>
+      </div>
     </div>
   );
 }

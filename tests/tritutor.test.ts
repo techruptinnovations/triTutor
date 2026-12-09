@@ -3,8 +3,10 @@ import {
   aiAdapters,
   getMissingIngestionConfigErrors,
   normalizeTeachingResponse,
+  normalizeVisualEventsList,
   parseAiJsonObject
 } from "@/server/aiAdapters";
+import { sanitizeSvgMarkup } from "@/shared/svgSanitizer";
 import { ConfigurationError } from "@/server/errors";
 import {
   assertRoles,
@@ -146,5 +148,41 @@ describe("Visual Event Contract & AI JSON Repair", () => {
       expect(normalized.visualEvents[0].payload.takeaways).toHaveLength(2);
     }
     expect(normalized.lessonState.phase).toBe("concept");
+  });
+
+  it("sanitizes custom svg_diagram markup and strips unsafe scripts/handlers", () => {
+    const dirty =
+      '<svg viewBox="0 0 200 100"><script>alert(1)</script><circle cx="50" cy="50" r="20" onclick="evil()" fill="blue" /></svg>';
+    const clean = sanitizeSvgMarkup(dirty);
+    expect(clean).toContain("<circle");
+    expect(clean).not.toContain("<script");
+    expect(clean).not.toContain("onclick");
+    expect(sanitizeSvgMarkup("<div>not svg</div>")).toBeNull();
+
+    const events = normalizeVisualEventsList([
+      { type: "svg_diagram", payload: { title: "Atom", svgMarkup: dirty } },
+      { type: "heading", text: "Flat Heading" },
+      { type: "svg_diagram", title: "Wrapped Fragment", markup: '<rect width="50" height="50" />' },
+      {
+        type: "diagram",
+        payload: {
+          nodes: ["Step A", "Step B"],
+          edges: [{ source: "node-1", target: "node-2", text: "next" }]
+        }
+      },
+      {
+        type: "table",
+        payload: {
+          columns: ["Name", "Role"],
+          rows: [{ Name: "Node.js", Role: "Runtime" }]
+        }
+      }
+    ]);
+    expect(events).toHaveLength(5);
+    expect(events[0].type).toBe("svg_diagram");
+    expect(events[1].type).toBe("heading");
+    expect(events[2].type).toBe("svg_diagram");
+    expect(events[3].type).toBe("diagram");
+    expect(events[4].type).toBe("table");
   });
 });

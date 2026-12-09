@@ -7,6 +7,7 @@ import OpenAI from "openai";
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
 import { ConfigurationError } from "@/server/errors";
+import { sanitizeSvgMarkup } from "@/shared/svgSanitizer";
 import {
   TeachingResponse,
   TeachingResponseSchema,
@@ -26,12 +27,13 @@ function toStringArray(value: unknown): string[] {
 
 function normalizeVisualEvent(raw: unknown): VisualEventInput | null {
   if (!raw || typeof raw !== "object") return null;
-  const obj = raw as { type?: unknown; payload?: unknown };
+  const obj = raw as Record<string, unknown>;
   const type = typeof obj.type === "string" ? obj.type : "";
-  const p = (obj.payload && typeof obj.payload === "object" ? { ...(obj.payload as Record<string, unknown>) } : {}) as Record<
-    string,
-    unknown
-  >;
+  const rawPayload =
+    obj.payload && typeof obj.payload === "object"
+      ? (obj.payload as Record<string, unknown>)
+      : Object.fromEntries(Object.entries(obj).filter(([k]) => k !== "type"));
+  const p = { ...rawPayload } as Record<string, unknown>;
 
   if (type === "recap") {
     const takeaways = toStringArray(p.takeaways ?? p.items ?? p.points ?? p.bullets ?? p.summary ?? p.text);
@@ -53,14 +55,45 @@ function normalizeVisualEvent(raw: unknown): VisualEventInput | null {
       else delete p.stepNumber;
     }
   } else if (type === "example") {
-    if (!p.title) p.title = "Worked Example";
-    if (!p.summary) p.summary = p.text ?? p.content ?? p.description;
+    if (!p.title) p.title = p.name ?? "Worked Example";
+    if (!p.summary) p.summary = p.text ?? p.content ?? p.description ?? p.code;
   } else if (type === "practice_question") {
     if (!p.prompt) p.prompt = p.question ?? p.text;
     if (!Array.isArray(p.options)) p.options = [];
   } else if (type === "equation") {
-    if (!p.expression) p.expression = p.formula ?? p.text;
+    if (!p.expression) p.expression = p.formula ?? p.latex ?? p.math ?? p.text;
+  } else if (type === "table") {
+    const headers = toStringArray(p.headers ?? p.columns ?? p.cols);
+    if (headers.length > 0) p.headers = headers;
+    if (Array.isArray(p.rows)) {
+      p.rows = p.rows.map((row) => {
+        if (Array.isArray(row)) return row.map((cell) => String(cell ?? ""));
+        if (row && typeof row === "object") {
+          const rec = row as Record<string, unknown>;
+          return headers.length > 0
+            ? headers.map((h) => String(rec[h] ?? ""))
+            : Object.values(rec).map((v) => String(v ?? ""));
+        }
+        return [String(row ?? "")];
+      });
+    }
   } else if (type === "software_illustration") {
+    if (!p.softwareName) p.softwareName = p.software ?? p.tool ?? "Software Workflow";
+    if (p.steps && !Array.isArray(p.steps)) p.steps = toStringArray(p.steps);
+    if (!p.steps) p.steps = toStringArray(p.items ?? p.lines);
+    if (Array.isArray(p.parameters)) {
+      p.parameters = p.parameters.map((pm) =>
+        pm && typeof pm === "object"
+          ? {
+              name: String((pm as Record<string, unknown>).name ?? (pm as Record<string, unknown>).label ?? (pm as Record<string, unknown>).key ?? "param"),
+              value: String((pm as Record<string, unknown>).value ?? ""),
+              ...(typeof (pm as Record<string, unknown>).highlighted === "boolean"
+                ? { highlighted: (pm as Record<string, unknown>).highlighted as boolean }
+                : {})
+            }
+          : { name: "item", value: String(pm ?? "") }
+      );
+    }
     p.isSyntheticIllustration = true;
   } else if (type === "diagram" || type === "flowchart") {
     if (Array.isArray(p.nodes)) {
@@ -70,8 +103,24 @@ function normalizeVisualEvent(raw: unknown): VisualEventInput | null {
           : node && typeof node === "object"
             ? {
                 id: String((node as Record<string, unknown>).id ?? `node-${idx + 1}`),
-                label: String((node as Record<string, unknown>).label ?? (node as Record<string, unknown>).text ?? `Step ${idx + 1}`),
-                ...((node as Record<string, unknown>).sublabel ? { sublabel: String((node as Record<string, unknown>).sublabel) } : {}),
+                label: String(
+                  (node as Record<string, unknown>).label ??
+                    (node as Record<string, unknown>).title ??
+                    (node as Record<string, unknown>).name ??
+                    (node as Record<string, unknown>).text ??
+                    `Step ${idx + 1}`
+                ),
+                ...((node as Record<string, unknown>).sublabel ||
+                (node as Record<string, unknown>).subtitle ||
+                (node as Record<string, unknown>).description
+                  ? {
+                      sublabel: String(
+                        (node as Record<string, unknown>).sublabel ??
+                          (node as Record<string, unknown>).subtitle ??
+                          (node as Record<string, unknown>).description
+                      )
+                    }
+                  : {}),
                 ...(typeof (node as Record<string, unknown>).highlighted === "boolean"
                   ? { highlighted: (node as Record<string, unknown>).highlighted as boolean }
                   : {})
@@ -79,13 +128,60 @@ function normalizeVisualEvent(raw: unknown): VisualEventInput | null {
             : { id: `node-${idx + 1}`, label: String(node) }
       );
     }
-    if (!Array.isArray(p.edges)) p.edges = [];
+    const rawEdges = p.edges ?? p.connections ?? p.links ?? p.arrows;
+    if (Array.isArray(rawEdges)) {
+      p.edges = rawEdges
+        .filter((e) => e && typeof e === "object")
+        .map((e) => {
+          const edge = e as Record<string, unknown>;
+          return {
+            from: String(edge.from ?? edge.source ?? edge.start ?? ""),
+            to: String(edge.to ?? edge.target ?? edge.end ?? ""),
+            ...(edge.label || edge.text ? { label: String(edge.label ?? edge.text) } : {})
+          };
+        })
+        .filter((e) => e.from && e.to);
+    } else {
+      p.edges = [];
+    }
+  } else if (type === "svg_diagram") {
+    let rawSvg =
+      typeof p.svgMarkup === "string"
+        ? p.svgMarkup
+        : typeof p.svg === "string"
+          ? p.svg
+          : typeof p.markup === "string"
+            ? p.markup
+            : typeof p.code === "string"
+              ? p.code
+              : typeof p.content === "string"
+                ? p.content
+                : "";
+    if (rawSvg && !/<svg\b/i.test(rawSvg) && /<(?:rect|circle|path|line|text|g|polygon|ellipse)\b/i.test(rawSvg)) {
+      rawSvg = `<svg viewBox="0 0 640 300" xmlns="http://www.w3.org/2000/svg">${rawSvg}</svg>`;
+    }
+    const safeSvg = sanitizeSvgMarkup(rawSvg);
+    if (!safeSvg) return null;
+    p.svgMarkup = safeSvg;
   } else if (type === "image_reference" && p.timestampMs !== undefined) {
     p.timestampMs = Math.max(0, Math.round(Number(p.timestampMs) || 0));
   }
 
   const parsed = VisualEventSchema.safeParse({ type, payload: p });
   return parsed.success ? parsed.data : null;
+}
+
+export function normalizeVisualEventsList(rawEvents: unknown[]): VisualEventInput[] {
+  const validEvents: VisualEventInput[] = [];
+  for (const evt of rawEvents) {
+    const normalized = normalizeVisualEvent(evt);
+    if (normalized) {
+      validEvents.push(normalized);
+    } else {
+      logger.warn("ai.dropped_invalid_visual_event", { rawEvent: JSON.stringify(evt).slice(0, 200) });
+    }
+  }
+  return validEvents;
 }
 
 export function normalizeTeachingResponse(
@@ -100,16 +196,7 @@ export function normalizeTeachingResponse(
         ? ((rawSpeech as Record<string, unknown>).text as string).trim()
         : "";
 
-  const rawEvents = Array.isArray(raw.visualEvents) ? raw.visualEvents : [];
-  const validEvents: VisualEventInput[] = [];
-  for (const evt of rawEvents) {
-    const normalized = normalizeVisualEvent(evt);
-    if (normalized) {
-      validEvents.push(normalized);
-    } else {
-      logger.warn("ai.dropped_invalid_visual_event", { rawEvent: JSON.stringify(evt).slice(0, 200) });
-    }
-  }
+  const validEvents = normalizeVisualEventsList(Array.isArray(raw.visualEvents) ? raw.visualEvents : []);
 
   const rawLessonState =
     raw.lessonState && typeof raw.lessonState === "object" ? (raw.lessonState as Record<string, unknown>) : {};
@@ -628,7 +715,7 @@ STRICT GROUNDING RULES:
 5. <approved_knowledge> only shows records retrieved for THIS turn (earlier tutor replies may have drawn from other approved course records). NEVER apologize for, retract, or "correct" earlier tutor messages unless the student explicitly points out a mistake.
 6. Draw visually on the whiteboard synced to what you are saying:
    - Start new concepts or questions with { "type": "clear_board", "payload": { "reason": "new_concept" } } followed by a concise "heading".
-   - Prefer visual blocks: "diagram" or "flowchart" (3-5 short-labeled nodes + edges showing how things connect/flow), "software_illustration" (for software tools, UI, components, parameters, menu paths, or code workflows, with isSyntheticIllustration=true), "table", "equation", "example" (with beforeState/afterState when helpful), and short "instruction" steps — rather than long text paragraphs.
+   - Prefer visual blocks: "svg_diagram" (crisp custom inline SVG with viewBox="0 0 640 300", shapes, labels, arrows, color fills — great for architectures, request flows, memory/component trees, or concept sketches), "diagram" or "flowchart" (3-5 short-labeled nodes + edges), "software_illustration" (for software tools, UI, components, parameters, menu paths, or code workflows, with isSyntheticIllustration=true), "table", "equation", "example" (with beforeState/afterState when helpful), and short "instruction" steps — rather than long text paragraphs.
    - Emit "image_reference" ONLY if approvedFrame.id is supplied.
 7. If <approved_knowledge> does NOT cover the question, set abstained=true, abstentionReason="insufficient_approved_evidence", keep speech transparent ("I don't have a verified explanation for that in this course material. I can send your question to your instructor."), and cite no fake sources.
 
@@ -764,7 +851,7 @@ Student input: ${input.studentInput}`;
             type: "realtime",
             model: modelName,
             instructions: input.instructions,
-            tool_choice: "required",
+            tool_choice: "auto",
             audio: {
               input: {
                 transcription: {
@@ -784,18 +871,67 @@ Student input: ${input.studentInput}`;
             tools: [
               {
                 type: "function",
-                name: "query_approved_knowledge_and_board",
+                name: "draw_on_whiteboard",
                 description:
-                  "MANDATORY before answering any factual/procedural student question. Retrieves verified instructor knowledge and updates the visual teaching board.",
+                  "Draws visual blocks onto the student's whiteboard. Always include valid payload fields: heading={text,subtitle}; svg_diagram={title,svgMarkup:'<svg viewBox=\"0 0 640 280\">...</svg>'}; diagram/flowchart={title,nodes:[{id,label,sublabel,highlighted}],edges:[{from,to,label}]}; software_illustration={softwareName,panelName,parameters:[{name,value,highlighted}],steps:[]}; table={caption,headers:[],rows:[[]]}; equation={expression,explanation}; example={title,summary,beforeState,afterState}; instruction={stepNumber,text}.",
                 parameters: {
                   type: "object",
                   properties: {
-                    studentQuery: {
+                    clearBoard: {
+                      type: "boolean",
+                      description: "Set true when starting a fresh concept or diagram."
+                    },
+                    phase: {
                       type: "string",
-                      description: "Exact question or statement the student just spoke. Never invent a topic they did not say."
+                      enum: ["hook", "concept", "example_1", "example_2", "practice", "misconception", "recap"]
+                    },
+                    activeQuestion: {
+                      type: "string",
+                      description: "Short comprehension check question to pin at the top of the whiteboard."
+                    },
+                    visualEvents: {
+                      type: "array",
+                      minItems: 1,
+                      description: "Non-empty array of visual blocks with { type, payload }.",
+                      items: {
+                        type: "object",
+                        properties: {
+                          type: {
+                            type: "string",
+                            enum: [
+                              "heading",
+                              "svg_diagram",
+                              "diagram",
+                              "flowchart",
+                              "software_illustration",
+                              "table",
+                              "equation",
+                              "example",
+                              "instruction",
+                              "bullet_list",
+                              "recap"
+                            ]
+                          },
+                          payload: { type: "object" }
+                        },
+                        required: ["type", "payload"]
+                      }
                     }
                   },
-                  required: ["studentQuery"]
+                  required: ["visualEvents"]
+                }
+              },
+              {
+                type: "function",
+                name: "escalate_unverified_question",
+                description:
+                  "Call ONLY when the student asks a factual/technical question that is NOT covered in <approved_course_knowledge>.",
+                parameters: {
+                  type: "object",
+                  properties: {
+                    studentQuestion: { type: "string" }
+                  },
+                  required: ["studentQuestion"]
                 }
               }
             ]
