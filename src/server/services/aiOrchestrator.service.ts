@@ -4,7 +4,12 @@ import { env } from "@/lib/env";
 import { aiAdapters } from "@/server/aiAdapters";
 import { AuthPrincipal, detectPromptInjection } from "@/server/auth";
 import { NotFoundError } from "@/server/errors";
-import { getPrivateStorage } from "@/server/storage";
+import { VisualEventInput } from "@/shared/visualContract";
+import {
+  buildSessionFrameUrl,
+  classifyFrameKind,
+  frameAccessService
+} from "./frameAccess.service";
 import { knowledgeService } from "./knowledge.service";
 import { whiteboardService } from "./whiteboard.service";
 
@@ -344,54 +349,45 @@ export const aiOrchestratorService = {
       nextPhase = "concept";
     }
 
-    // Hydrate approved frame references ONLY if explicitly approved by instructor
-    const storage = getPrivateStorage();
-    const knowledgePayload = await Promise.all(
-      retrieval.results.map(async ({ record }) => {
-        const frameEv = record.evidence.find((e) => e.extractedFrameId);
-        let approvedFrame: {
-          id: string;
-          timestampMs: number;
-          visionSummary: string;
-          signedUrl?: string;
-        } | null = null;
-        if (frameEv?.extractedFrameId) {
-          const frame = await prisma.extractedFrame.findFirst({
-            where: { id: frameEv.extractedFrameId, isApprovedForStudent: true }
-          });
-          if (frame) {
-            const signed = await storage.createPresignedDownload({
-              key: frame.storageKey,
-              expiresInSec: 300
-            });
-            approvedFrame = {
-              id: frame.id,
-              timestampMs: frame.timestampMs,
-              visionSummary: frame.visionSummary,
-              signedUrl: signed.url
-            };
-          }
-        }
-        return {
-          id: record.id,
-          knowledgeType: record.knowledgeType,
-          title: record.title,
-          explanation: record.explanation,
-          content: record.content,
-          softwareName: record.softwareName,
-          toolName: record.toolName,
-          menuPath: record.menuPath,
-          keyboardShortcut: record.keyboardShortcut,
-          parameterValues: record.parameterValues,
-          steps: record.steps.map((s) => ({
-            stepNumber: s.stepNumber,
-            instruction: s.instruction,
-            shortcut: s.shortcut
-          })),
-          approvedFrame
-        };
-      })
+    // Hydrate approved frame references for retrieved records within this topic
+    const rawTopicFrames = await frameAccessService.listApprovedFramesForTopic(
+      principal.organizationId,
+      session.topicId
     );
+    const topicFrames = frameAccessService.filterPreferredFrames(rawTopicFrames);
+    const frameById = new Map(rawTopicFrames.map((f) => [f.id, f]));
+
+    const knowledgePayload = retrieval.results.map(({ record }) => {
+      const matchedFrame = frameAccessService.findBestFrameForRecord(record, topicFrames);
+      const approvedFrame = matchedFrame
+        ? {
+            id: matchedFrame.id,
+            timestampMs: matchedFrame.timestampMs,
+            detectedSoftware: matchedFrame.detectedSoftware,
+            visionSummary: matchedFrame.visionSummary,
+            ocrText: matchedFrame.ocrText.slice(0, 240),
+            signedUrl: buildSessionFrameUrl(session.id, matchedFrame.id)
+          }
+        : null;
+      return {
+        id: record.id,
+        knowledgeType: record.knowledgeType,
+        title: record.title,
+        explanation: record.explanation,
+        content: record.content,
+        softwareName: record.softwareName,
+        toolName: record.toolName,
+        menuPath: record.menuPath,
+        keyboardShortcut: record.keyboardShortcut,
+        parameterValues: record.parameterValues,
+        steps: record.steps.map((s) => ({
+          stepNumber: s.stepNumber,
+          instruction: s.instruction,
+          shortcut: s.shortcut
+        })),
+        approvedFrame
+      };
+    });
 
     const teachingResp = await aiAdapters.generateGroundedTutorResponse({
       topicTitle: session.topic.title,
@@ -420,7 +416,105 @@ export const aiOrchestratorService = {
       });
     }
 
-    const boardEvents = await whiteboardService.appendEvents(session.id, teachingResp.visualEvents);
+    // Authorize & hydrate image_reference blocks, and enforce frame-only board on examples
+    const hydratedEvents: VisualEventInput[] = [];
+    for (const evt of teachingResp.visualEvents) {
+      if (evt.type === "image_reference") {
+        const frame = frameById.get(evt.payload.frameId);
+        if (!frame) continue;
+        hydratedEvents.push({
+          type: "image_reference",
+          payload: {
+            ...evt.payload,
+            frameId: frame.id,
+            signedUrl: buildSessionFrameUrl(session.id, frame.id),
+            timestampMs: frame.timestampMs,
+            detectedSoftware: frame.detectedSoftware,
+            caption: evt.payload.caption || frame.visionSummary || "Video Software Frame"
+          }
+        });
+      } else {
+        hydratedEvents.push(evt);
+      }
+    }
+
+    const isExampleTurn =
+      nextPhase === "example_1" ||
+      nextPhase === "example_2" ||
+      intent === "example_request" ||
+      /\b(software|interface|how it looks|look like|show me)\b/i.test(cleanText) ||
+      hydratedEvents.some((e) => e.type === "example");
+
+    let finalVisualEvents = hydratedEvents;
+    if (isExampleTurn) {
+      const frameEvents = hydratedEvents.filter((e) => e.type === "image_reference");
+      if (frameEvents.length > 0) {
+        finalVisualEvents = [
+          { type: "clear_board", payload: { reason: "example_frame" } },
+          ...frameEvents
+        ];
+      } else {
+        const matchedForQuery = await frameAccessService.findBestFrameForExampleText(
+          principal.organizationId,
+          session.topicId,
+          cleanText
+        );
+        const preferredKnowledge =
+          knowledgePayload.find(
+            (k) =>
+              k.approvedFrame &&
+              classifyFrameKind({
+                visionSummary: k.approvedFrame.visionSummary,
+                ocrText: k.approvedFrame.ocrText ?? "",
+                detectedSoftware: k.approvedFrame.detectedSoftware ?? null
+              }) === "software_ui"
+          ) ??
+          knowledgePayload.find(
+            (k) =>
+              k.approvedFrame &&
+              (k.knowledgeType === "example" || k.knowledgeType === "workflow")
+          ) ??
+          knowledgePayload.find((k) => k.approvedFrame);
+        const fallbackFrame =
+          matchedForQuery && classifyFrameKind(matchedForQuery) === "software_ui"
+            ? {
+                id: matchedForQuery.id,
+                timestampMs: matchedForQuery.timestampMs,
+                detectedSoftware: matchedForQuery.detectedSoftware,
+                visionSummary: matchedForQuery.visionSummary
+              }
+            : preferredKnowledge?.approvedFrame ??
+              (matchedForQuery
+                ? {
+                    id: matchedForQuery.id,
+                    timestampMs: matchedForQuery.timestampMs,
+                    detectedSoftware: matchedForQuery.detectedSoftware,
+                    visionSummary: matchedForQuery.visionSummary
+                  }
+                : null);
+        if (fallbackFrame) {
+          finalVisualEvents = [
+            { type: "clear_board", payload: { reason: "example_frame" } },
+            {
+              type: "image_reference",
+              payload: {
+                frameId: fallbackFrame.id,
+                signedUrl: buildSessionFrameUrl(session.id, fallbackFrame.id),
+                timestampMs: fallbackFrame.timestampMs,
+                detectedSoftware: fallbackFrame.detectedSoftware,
+                caption:
+                  preferredKnowledge?.title ||
+                  fallbackFrame.visionSummary ||
+                  "Video Software Frame",
+                annotations: []
+              }
+            }
+          ];
+        }
+      }
+    }
+
+    const boardEvents = await whiteboardService.appendEvents(session.id, finalVisualEvents);
     const turnCount = (await prisma.tutorTurn.count({ where: { sessionId: session.id } })) + 1;
 
     await prisma.$transaction([

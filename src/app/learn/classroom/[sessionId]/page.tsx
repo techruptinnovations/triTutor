@@ -17,6 +17,7 @@ import {
   MicOff,
   PauseCircle,
   Pencil,
+  PlayCircle,
   Send,
   Square,
   Type,
@@ -28,6 +29,7 @@ import { RoleGate } from "@/components/RoleGate";
 import { WhiteboardRenderer } from "@/components/WhiteboardRenderer";
 import { apiFetch } from "@/lib/apiClient";
 import { BoardBlockSnapshot } from "@/server/services/whiteboard.service";
+import { buildLanguageLockDirective } from "@/shared/language";
 import { PersistedVisualEvent, VoiceSessionState } from "@/shared/visualContract";
 
 interface SessionDetail {
@@ -113,7 +115,9 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const [transportLabel, setTransportLabel] = useState("Ready");
   const [voiceSessionId, setVoiceSessionId] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState(false);
+  const [hasStarted, setHasStarted] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [isResuming, setIsResuming] = useState(false);
   const [inputText, setInputText] = useState("");
   const [isStudentSpeakingLive, setIsStudentSpeakingLive] = useState(false);
   const [liveStudentTranscript, setLiveStudentTranscript] = useState<string | null>(null);
@@ -144,10 +148,18 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const loadedSessionRef = useRef<string | null>(null);
   const lastSpokenStudentTranscriptRef = useRef<string | null>(null);
   const isMutedRef = useRef(false);
+  const hasStartedRef = useRef(false);
+  const isPausedRef = useRef(false);
+  const isResumingRef = useRef(false);
+  const resumeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const connectAsResumeRef = useRef(false);
   const liveTutorTranscriptRef = useRef<string>("");
   const activeResponseRef = useRef(false);
   const pendingResponseCreateRef = useRef<Record<string, unknown> | null>(null);
   const turnQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const voiceLogQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const loggedStudentItemIdsRef = useRef<Set<string>>(new Set());
+  const pendingTranscriptionRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
   const boardBottomRef = useRef<HTMLDivElement | null>(null);
   const transcriptBottomRef = useRef<HTMLDivElement | null>(null);
   const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -162,9 +174,11 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     setAllEvents((prev) => [...prev, ...fresh].sort((a, b) => a.sequenceNumber - b.sequenceNumber));
     setLastSeq((prev) => Math.max(prev, ...fresh.map((f) => f.sequenceNumber)));
 
-    // Pin active check question if emitted
+    // Reset pinned question on clear_board, then pin if a new practice_question was emitted
     for (const evt of fresh) {
-      if (evt.eventType === "practice_question") {
+      if (evt.eventType === "clear_board") {
+        setPinnedQuestion(null);
+      } else if (evt.eventType === "practice_question") {
         const prompt = (evt.payload as Record<string, unknown>).prompt;
         if (typeof prompt === "string" && prompt.trim()) {
           setPinnedQuestion(prompt.trim());
@@ -204,6 +218,18 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const loadSession = useCallback(async () => {
     const res = await apiFetch<{ session: SessionDetail }>(`/api/tutor/sessions/${sessionId}`);
     setSession(res.session);
+    const initiallyPaused = res.session.status === "paused";
+    if (initiallyPaused) {
+      hasStartedRef.current = true;
+      setHasStarted(true);
+      isPausedRef.current = true;
+      setIsPaused(true);
+    } else {
+      hasStartedRef.current = false;
+      setHasStarted(false);
+      isPausedRef.current = false;
+      setIsPaused(false);
+    }
     if (res.session.pace === "slow" || res.session.pace === "normal" || res.session.pace === "fast") {
       setPace(res.session.pace);
     }
@@ -254,21 +280,48 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
 
   useEffect(() => {
     const timer = setInterval(() => {
-      if (!isPaused && session?.status !== "ended") setElapsedSec((s) => s + 1);
+      if (hasStarted && !isPaused && !isResuming && session?.status !== "ended") {
+        setElapsedSec((s) => s + 1);
+      }
     }, 1000);
     return () => clearInterval(timer);
-  }, [isPaused, session?.status]);
+  }, [hasStarted, isPaused, isResuming, session?.status]);
+
+  useEffect(() => {
+    return () => {
+      if (resumeTimeoutRef.current) clearTimeout(resumeTimeoutRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const poller = setInterval(async () => {
-      if (isPaused) return;
+      if (!hasStarted || isPaused || isResuming) return;
       const res = await apiFetch<{ events: PersistedVisualEvent[] }>(
         `/api/tutor/sessions/${sessionId}/board/events?after=${lastSeq}`
       ).catch(() => null);
       if (res?.events.length) applyEventsToBoard(res.events);
     }, 5000);
     return () => clearInterval(poller);
-  }, [sessionId, lastSeq, isPaused, applyEventsToBoard]);
+  }, [sessionId, lastSeq, hasStarted, isPaused, isResuming, applyEventsToBoard]);
+
+  const markTutorAlive = useCallback(() => {
+    if (resumeTimeoutRef.current) {
+      clearTimeout(resumeTimeoutRef.current);
+      resumeTimeoutRef.current = null;
+    }
+    if (!hasStartedRef.current) {
+      hasStartedRef.current = true;
+      setHasStarted(true);
+    }
+    if (isResumingRef.current) {
+      isResumingRef.current = false;
+      setIsResuming(false);
+    }
+    if (isPausedRef.current) {
+      isPausedRef.current = false;
+      setIsPaused(false);
+    }
+  }, []);
 
   const setMicEnabled = (enabled: boolean) => {
     streamRef.current?.getAudioTracks().forEach((track) => {
@@ -276,11 +329,102 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     });
   };
 
+  const togglePause = async () => {
+    if (!hasStartedRef.current && !isPausedRef.current) return;
+    if (isResumingRef.current) return;
+
+    const nextPaused = !isPausedRef.current;
+
+    if (nextPaused) {
+      isPausedRef.current = true;
+      setIsPaused(true);
+      setIsStudentSpeakingLive(false);
+      setMicEnabled(false);
+      if (rtcAudioRef.current) rtcAudioRef.current.muted = true;
+      pendingResponseCreateRef.current = null;
+      if (dcRef.current && dcRef.current.readyState === "open") {
+        dcRef.current.send(JSON.stringify({ type: "input_audio_buffer.clear" }));
+        dcRef.current.send(JSON.stringify({ type: "response.cancel" }));
+        dcRef.current.send(JSON.stringify({ type: "output_audio_buffer.clear" }));
+      }
+      if (audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+      }
+      if (typeof window !== "undefined" && "speechSynthesis" in window && window.speechSynthesis.speaking) {
+        window.speechSynthesis.pause();
+      }
+      if (pcRef.current) {
+        setVoiceState("idle");
+      }
+
+      const res = await apiFetch<{ session: { status: string } }>(`/api/tutor/sessions/${sessionId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "paused" })
+      }).catch(() => null);
+      if (res?.session) {
+        setSession((prev) => (prev ? { ...prev, status: res.session.status } : prev));
+      }
+      return;
+    }
+
+    // Resume: keep timer stopped while waking the tutor first; start timer once tutor is alive
+    isResumingRef.current = true;
+    setIsResuming(true);
+
+    const res = await apiFetch<{ session: { status: string } }>(`/api/tutor/sessions/${sessionId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "active" })
+    }).catch(() => null);
+    if (res?.session) {
+      setSession((prev) => (prev ? { ...prev, status: res.session.status } : prev));
+    }
+
+    if (pcRef.current && dcRef.current && dcRef.current.readyState === "open") {
+      isPausedRef.current = false;
+      setMicEnabled(!isMutedRef.current);
+      if (rtcAudioRef.current) rtcAudioRef.current.muted = false;
+      setVoiceState("connecting");
+      if (resumeTimeoutRef.current) clearTimeout(resumeTimeoutRef.current);
+      resumeTimeoutRef.current = setTimeout(() => {
+        markTutorAlive();
+        setVoiceState(pcRef.current ? "listening" : "idle");
+      }, 5000);
+      const langLock = buildLanguageLockDirective(session?.language);
+      safeSendResponseCreate(dcRef.current, {
+        tool_choice: "none",
+        instructions:
+          `${langLock} The student just clicked Resume after pausing the lesson. Welcome them back briefly in one warm sentence and continue right where you left off.`
+      });
+    } else if (
+      audioRef.current &&
+      audioRef.current.paused &&
+      audioRef.current.currentTime > 0 &&
+      !audioRef.current.ended
+    ) {
+      isPausedRef.current = false;
+      setVoiceState("speaking");
+      await audioRef.current.play().catch(() => undefined);
+      markTutorAlive();
+    } else if (typeof window !== "undefined" && "speechSynthesis" in window && window.speechSynthesis.paused) {
+      isPausedRef.current = false;
+      window.speechSynthesis.resume();
+      setVoiceState("speaking");
+      markTutorAlive();
+    } else if (session?.mode === "text") {
+      markTutorAlive();
+    } else {
+      isPausedRef.current = false;
+      await startVoiceConnection({ isResume: true });
+    }
+  };
+
   const toggleMuteMic = () => {
     const nextMuted = !isMutedRef.current;
     isMutedRef.current = nextMuted;
     setIsMuted(nextMuted);
-    setMicEnabled(!nextMuted);
+    if (!isPausedRef.current) {
+      setMicEnabled(!nextMuted);
+    }
     if (nextMuted) {
       setIsStudentSpeakingLive(false);
       if (dcRef.current && dcRef.current.readyState === "open") {
@@ -325,6 +469,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     }
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
+    u.lang = session?.language || "en";
     u.rate = pace === "slow" ? 0.88 : pace === "fast" ? 1.15 : 1.0;
     u.onstart = () => setVoiceState("speaking");
     u.onend = () => setVoiceState("idle");
@@ -342,7 +487,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   };
 
   const sendTextTurn = async (text: string, actionHint?: "repeat" | "simpler" | "practice" | "next") => {
-    if (!text.trim() || !session) return;
+    if (!text.trim() || !session || isPausedRef.current) return;
     setBusy(true);
     setErrorMsg(null);
     setLiveStudentTranscript(text.trim());
@@ -372,6 +517,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       } else {
         setVoiceState("idle");
       }
+      markTutorAlive();
     } catch (err) {
       setLiveStudentTranscript(null);
       setErrorMsg(err instanceof Error ? err.message : "Failed to send message");
@@ -381,8 +527,9 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     }
   };
 
-  const startVoiceConnection = async () => {
+  const startVoiceConnection = async (options?: { isResume?: boolean }) => {
     if (voiceState === "listening" || voiceState === "connecting" || voiceState === "speaking") {
+      if (options?.isResume) return;
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
         recorderRef.current.stop();
         return;
@@ -401,6 +548,9 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       lastSpokenStudentTranscriptRef.current = null;
       liveTutorTranscriptRef.current = "";
       turnQueueRef.current = Promise.resolve();
+      voiceLogQueueRef.current = Promise.resolve();
+      pendingTranscriptionRef.current?.resolve();
+      pendingTranscriptionRef.current = null;
       setIsStudentSpeakingLive(false);
       setLiveStudentTranscript(null);
       setLiveTutorTranscript(null);
@@ -409,6 +559,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       return;
     }
 
+    connectAsResumeRef.current = Boolean(options?.isResume);
     setErrorMsg(null);
     isMutedRef.current = false;
     setIsMuted(false);
@@ -453,20 +604,45 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
         dcRef.current = dc;
 
         dc.onopen = () => {
+          const isResumingConnect = connectAsResumeRef.current;
+          connectAsResumeRef.current = false;
+          if (resumeTimeoutRef.current) clearTimeout(resumeTimeoutRef.current);
+          resumeTimeoutRef.current = setTimeout(() => {
+            markTutorAlive();
+          }, 5000);
+
+          const langLock = buildLanguageLockDirective(session?.language);
           const lastTutorMsg = [...(session?.messages ?? [])]
             .reverse()
             .find((m) => m.role === "tutor")?.content;
           safeSendResponseCreate(dc, {
             tool_choice: "none",
-            instructions: lastTutorMsg
-              ? `Speak this welcome naturally in your warm tutor voice, then wait for the student: "${lastTutorMsg}"`
-              : "Warmly greet the student and ask if they are ready to start the lesson."
+            instructions: isResumingConnect
+              ? `${langLock} The student just clicked Resume to continue the lesson. Greet them back warmly in one short sentence and continue right where you left off.`
+              : lastTutorMsg
+                ? `${langLock} Speak this welcome naturally in your warm tutor voice, then wait for the student: "${lastTutorMsg}"`
+                : `${langLock} Warmly greet the student and ask if they are ready to start the lesson.`
           });
+        };
+
+        const beginPendingTranscription = () => {
+          pendingTranscriptionRef.current?.resolve();
+          let resolveFn!: () => void;
+          const promise = new Promise<void>((res) => {
+            resolveFn = res;
+          });
+          pendingTranscriptionRef.current = { promise, resolve: resolveFn };
+        };
+
+        const resolvePendingTranscription = () => {
+          pendingTranscriptionRef.current?.resolve();
+          pendingTranscriptionRef.current = null;
         };
 
         dc.onmessage = async (event) => {
           const evt = JSON.parse(event.data) as {
             type: string;
+            item_id?: string;
             name?: string;
             call_id?: string;
             arguments?: string;
@@ -479,35 +655,70 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             activeResponseRef.current = true;
             liveTutorTranscriptRef.current = "";
           } else if (evt.type === "input_audio_buffer.speech_started") {
-            if (isMutedRef.current) return;
+            if (isMutedRef.current || isPausedRef.current) return;
             setVoiceState("listening");
             setIsStudentSpeakingLive(true);
-            lastSpokenStudentTranscriptRef.current = null;
             setLiveStudentTranscript("");
             setLiveTutorTranscript(null);
+            beginPendingTranscription();
           } else if (evt.type === "input_audio_buffer.speech_stopped") {
             setIsStudentSpeakingLive(false);
+            if (!pendingTranscriptionRef.current) {
+              beginPendingTranscription();
+            }
+          } else if (evt.type === "input_audio_buffer.committed") {
+            if (!pendingTranscriptionRef.current) {
+              beginPendingTranscription();
+            }
           } else if (evt.type === "conversation.item.input_audio_transcription.delta" && evt.delta) {
             setLiveStudentTranscript((prev) => {
               const next = (prev ?? "") + evt.delta;
               setLastSubtitle({ speaker: "You", text: next });
               return next;
             });
+          } else if (evt.type === "conversation.item.input_audio_transcription.failed") {
+            setIsStudentSpeakingLive(false);
+            resolvePendingTranscription();
           } else if (evt.type === "conversation.item.input_audio_transcription.completed" && evt.transcript) {
             const clean = evt.transcript.trim();
             setIsStudentSpeakingLive(false);
-            const langPrefix = (session?.language || "en").split(/[-_]/)[0].toLowerCase();
-            const isLatinSession = langPrefix === "en" || langPrefix === "es" || langPrefix === "fr";
-            if (isLatinSession && !/[a-zA-Z0-9]/.test(clean)) {
-              lastSpokenStudentTranscriptRef.current = null;
+            if (!clean || !/[\p{L}\p{N}]/u.test(clean)) {
               setLiveStudentTranscript(null);
-            } else {
+              resolvePendingTranscription();
+            } else if (!evt.item_id || !loggedStudentItemIdsRef.current.has(evt.item_id)) {
+              if (evt.item_id) loggedStudentItemIdsRef.current.add(evt.item_id);
               lastSpokenStudentTranscriptRef.current = clean;
               setLiveStudentTranscript(clean);
               setLastSubtitle({ speaker: "You", text: clean });
+              resolvePendingTranscription();
+
+              voiceLogQueueRef.current = voiceLogQueueRef.current.then(async () => {
+                await apiFetch(`/api/tutor/sessions/${sessionId}/voice-log`, {
+                  method: "POST",
+                  body: JSON.stringify({ studentText: clean })
+                }).catch(() => undefined);
+                const refreshed = await apiFetch<{ session: SessionDetail }>(
+                  `/api/tutor/sessions/${sessionId}`
+                ).catch(() => null);
+                if (refreshed?.session) {
+                  setSession(refreshed.session);
+                  setLiveStudentTranscript((curr) => (curr === clean ? null : curr));
+                }
+              });
+            } else {
+              resolvePendingTranscription();
             }
           } else if (evt.type === "response.output_audio.delta" || evt.type === "response.audio.delta") {
+            if (isPausedRef.current) {
+              if (rtcAudioRef.current) rtcAudioRef.current.muted = true;
+              if (dc.readyState === "open") {
+                dc.send(JSON.stringify({ type: "response.cancel" }));
+                dc.send(JSON.stringify({ type: "output_audio_buffer.clear" }));
+              }
+              return;
+            }
             if (rtcAudioRef.current) rtcAudioRef.current.muted = false;
+            markTutorAlive();
             setVoiceState("speaking");
             setLiveTutorTranscript((prev) => prev ?? "");
           } else if (
@@ -530,30 +741,36 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             }
           } else if (evt.type === "response.done" || evt.type === "response.cancelled") {
             activeResponseRef.current = false;
-            setVoiceState("listening");
+            if (!isPausedRef.current) {
+              markTutorAlive();
+            }
+            setVoiceState(isPausedRef.current ? "idle" : "listening");
             setIsStudentSpeakingLive(false);
 
-            const spokenStudent = lastSpokenStudentTranscriptRef.current;
             const spokenTutor = liveTutorTranscriptRef.current.trim();
-            if (spokenStudent || spokenTutor) {
-              lastSpokenStudentTranscriptRef.current = null;
-              liveTutorTranscriptRef.current = "";
-              await apiFetch(`/api/tutor/sessions/${sessionId}/voice-log`, {
-                method: "POST",
-                body: JSON.stringify({
-                  ...(spokenStudent ? { studentText: spokenStudent } : {}),
-                  ...(spokenTutor ? { tutorText: spokenTutor } : {})
-                })
-              }).catch(() => undefined);
+            liveTutorTranscriptRef.current = "";
+            if (spokenTutor) {
+              const pendingTx = pendingTranscriptionRef.current?.promise;
+              voiceLogQueueRef.current = voiceLogQueueRef.current.then(async () => {
+                if (pendingTx) {
+                  await Promise.race([
+                    pendingTx,
+                    new Promise<void>((res) => setTimeout(res, 1500))
+                  ]);
+                }
+                await apiFetch(`/api/tutor/sessions/${sessionId}/voice-log`, {
+                  method: "POST",
+                  body: JSON.stringify({ tutorText: spokenTutor })
+                }).catch(() => undefined);
 
-              const refreshed = await apiFetch<{ session: SessionDetail }>(`/api/tutor/sessions/${sessionId}`).catch(
-                () => null
-              );
-              if (refreshed?.session) {
-                setSession(refreshed.session);
-                setLiveStudentTranscript(null);
-                setLiveTutorTranscript(null);
-              }
+                const refreshed = await apiFetch<{ session: SessionDetail }>(
+                  `/api/tutor/sessions/${sessionId}`
+                ).catch(() => null);
+                if (refreshed?.session) {
+                  setSession(refreshed.session);
+                  setLiveTutorTranscript(null);
+                }
+              });
             }
 
             if (pendingResponseCreateRef.current) {
@@ -594,7 +811,12 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                   );
                   setHistoryCutoffSeq(null);
                   applyEventsToBoard(res.visualEvents);
-                  if (args.activeQuestion) setPinnedQuestion(args.activeQuestion);
+                  if (
+                    args.activeQuestion &&
+                    res.visualEvents.some((e) => e.eventType === "practice_question")
+                  ) {
+                    setPinnedQuestion(args.activeQuestion);
+                  }
                   if (args.phase) {
                     setSession((prev) =>
                       prev && prev.state
@@ -646,7 +868,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                   safeSendResponseCreate(dc, {
                     tool_choice: "none",
                     instructions:
-                      "Politely tell the student this question is not in the approved course material and you have logged it for their instructor."
+                      `${buildLanguageLockDirective(session?.language)} Politely tell the student this question is not in the approved course material and you have logged it for their instructor.`
                   });
                 } else {
                   const turn = await apiFetch<{ speech: string; visualEvents: PersistedVisualEvent[] }>(
@@ -672,7 +894,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                   );
                   safeSendResponseCreate(dc, {
                     tool_choice: "none",
-                    instructions: `Deliver ONLY this verified tutor response naturally: "${turn.speech}"`
+                    instructions: `${buildLanguageLockDirective(session?.language)} Deliver ONLY this verified tutor response naturally: "${turn.speech}"`
                   });
                 }
               } catch (err) {
@@ -773,9 +995,16 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
         };
 
         recorder.start();
+        markTutorAlive();
         setVoiceState("listening");
       }
     } catch (err) {
+      if (resumeTimeoutRef.current) {
+        clearTimeout(resumeTimeoutRef.current);
+        resumeTimeoutRef.current = null;
+      }
+      isResumingRef.current = false;
+      setIsResuming(false);
       setMicEnabled(false);
       isMutedRef.current = false;
       setIsMuted(false);
@@ -950,15 +1179,35 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const mins = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
   const secs = String(elapsedSec % 60).padStart(2, "0");
   const messageCount = session?.messages.length ?? 0;
+  const latestStudentMessage = useMemo(() => {
+    const msgs = session?.messages ?? [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === "student") return msgs[i].content;
+    }
+    return null;
+  }, [session?.messages]);
+
+  const latestTutorMessage = useMemo(() => {
+    const msgs = session?.messages ?? [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === "tutor") return msgs[i].content;
+    }
+    return null;
+  }, [session?.messages]);
+
+  const studentAnswerDisplay = isStudentSpeakingLive
+    ? liveStudentTranscript || "Listening to you..."
+    : liveStudentTranscript?.trim() || latestStudentMessage;
+
   const activeSubtitle = liveTutorTranscript
     ? { speaker: "TRI Tutor", text: liveTutorTranscript }
-    : liveStudentTranscript
-      ? { speaker: "You", text: liveStudentTranscript }
-      : isStudentSpeakingLive
-        ? { speaker: "You", text: "Listening to you..." }
-        : voiceState === "processing"
-          ? { speaker: "TRI Tutor", text: "Thinking..." }
-          : lastSubtitle;
+    : voiceState === "processing"
+      ? { speaker: "TRI Tutor", text: "Thinking..." }
+      : latestTutorMessage
+        ? { speaker: "TRI Tutor", text: latestTutorMessage }
+        : lastSubtitle?.speaker === "TRI Tutor"
+          ? lastSubtitle
+          : null;
 
   const isMicActive = voiceState === "listening" || voiceState === "connecting" || voiceState === "speaking";
 
@@ -1039,14 +1288,39 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             Pace: {pace}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setIsPaused((p) => !p)}
-            className="fw-btn-secondary px-2.5 py-1.5 text-xs"
-            title={isPaused ? "Resume Timer" : "Pause Timer"}
-          >
-            <PauseCircle size={14} /> {isPaused ? "Resume" : "Pause"}
-          </button>
+          {!hasStarted ? (
+            <button
+              type="button"
+              disabled={voiceState === "connecting"}
+              onClick={() => {
+                if (session?.mode === "text") {
+                  markTutorAlive();
+                } else {
+                  void startVoiceConnection();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-1.5 font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
+              title="Connect mic and start lesson"
+            >
+              <PlayCircle size={14} />
+              {voiceState === "connecting" ? "Starting..." : "Start"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={isResuming}
+              onClick={() => void togglePause()}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-semibold transition disabled:opacity-60 ${
+                isPaused
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+              title={isResuming ? "Waking tutor..." : isPaused ? "Resume session" : "Pause session"}
+            >
+              {isPaused || isResuming ? <PlayCircle size={14} /> : <PauseCircle size={14} />}
+              {isResuming ? "Resuming..." : isPaused ? "Resume" : "Pause"}
+            </button>
+          )}
 
           <button
             type="button"
@@ -1453,6 +1727,55 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
           </div>
         ) : null}
 
+        {!hasStarted ? (
+          <div className="pointer-events-auto mb-2 flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50/95 px-4 py-1.5 text-xs font-semibold text-blue-900 shadow-md backdrop-blur">
+            <span>
+              {voiceState === "connecting"
+                ? "Connecting microphone and starting TRI Tutor..."
+                : "Mic is not connected yet — click Start to connect your mic and begin."}
+            </span>
+            {voiceState !== "connecting" ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (session?.mode === "text") {
+                    markTutorAlive();
+                  } else {
+                    void startVoiceConnection();
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-700"
+              >
+                <PlayCircle size={12} /> Start
+              </button>
+            ) : null}
+          </div>
+        ) : isResuming ? (
+          <div className="pointer-events-auto mb-2 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/95 px-4 py-1.5 text-xs font-semibold text-blue-900 shadow-md backdrop-blur">
+            <span>Waking TRI Tutor — timer will resume as soon as tutor speaks...</span>
+          </div>
+        ) : isPaused ? (
+          <div className="pointer-events-auto mb-2 flex items-center gap-3 rounded-xl border border-amber-300 bg-amber-50/95 px-4 py-1.5 text-xs font-semibold text-amber-900 shadow-md backdrop-blur">
+            <span>Session paused — mic, tutor speech, and timer are stopped.</span>
+            <button
+              type="button"
+              onClick={() => void togglePause()}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+            >
+              <PlayCircle size={12} /> Resume
+            </button>
+          </div>
+        ) : null}
+
+        {!transcriptOpen && studentAnswerDisplay ? (
+          <div className="pointer-events-auto mb-1.5 max-w-3xl rounded-xl border border-blue-500/40 bg-blue-600/95 px-3.5 py-1.5 text-center text-xs leading-relaxed text-white shadow-md backdrop-blur">
+            <span className="mr-1.5 font-bold text-blue-100">
+              {isStudentSpeakingLive ? "You (Speaking):" : "You:"}
+            </span>
+            <span className="line-clamp-2">{studentAnswerDisplay}</span>
+          </div>
+        ) : null}
+
         {activeSubtitle && activeSubtitle.text ? (
           <div className="pointer-events-auto mb-2 max-w-3xl rounded-xl border border-slate-700/70 bg-slate-900/90 px-4 py-2 text-center text-xs leading-relaxed text-white shadow-lg backdrop-blur">
             <span className="mr-1.5 font-bold text-sky-300">{activeSubtitle.speaker}:</span>
@@ -1464,19 +1787,35 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
           <div className="flex items-center gap-2">
             <span
               className={`h-2.5 w-2.5 rounded-full ${
-                isMicActive && isMuted
-                  ? "bg-amber-500"
-                  : voiceState === "speaking" || voiceState === "listening"
-                    ? "bg-emerald-500 animate-pulse"
-                    : voiceState === "connecting" || voiceState === "processing"
-                      ? "bg-amber-500 animate-pulse"
-                      : voiceState === "failed"
-                        ? "bg-red-500"
-                        : "bg-slate-400"
+                isResuming
+                  ? "bg-blue-500 animate-pulse"
+                  : isPaused
+                    ? "bg-amber-500"
+                    : !hasStarted && voiceState !== "connecting"
+                      ? "bg-slate-400"
+                      : isMicActive && isMuted
+                        ? "bg-amber-500"
+                        : voiceState === "speaking" || voiceState === "listening"
+                          ? "bg-emerald-500 animate-pulse"
+                          : voiceState === "connecting" || voiceState === "processing"
+                            ? "bg-amber-500 animate-pulse"
+                            : voiceState === "failed"
+                              ? "bg-red-500"
+                              : "bg-slate-400"
               }`}
             />
             <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
-              {isMicActive && isMuted ? "MUTED" : voiceState === "idle" ? transportLabel : voiceState}
+              {isResuming
+                ? "RESUMING"
+                : isPaused
+                  ? "PAUSED"
+                  : isMicActive && isMuted
+                    ? "MUTED"
+                    : !hasStarted && voiceState === "idle"
+                      ? "NOT STARTED"
+                      : voiceState === "idle"
+                        ? transportLabel
+                        : voiceState}
             </span>
           </div>
 
@@ -1504,13 +1843,13 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             <input
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Type here if you can't speak."
-              className="w-full rounded-xl border border-blue-200 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-              disabled={busy}
+              placeholder={isPaused ? "Session paused — click Resume to continue." : "Type here if you can't speak."}
+              className="w-full rounded-xl border border-blue-200 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100 disabled:text-slate-400"
+              disabled={busy || isPaused}
             />
             <button
               type="submit"
-              disabled={busy || !inputText.trim()}
+              disabled={busy || isPaused || !inputText.trim()}
               className="rounded-xl p-2 text-blue-600 transition hover:bg-blue-50 disabled:opacity-40"
               title="Send message"
             >
@@ -1547,16 +1886,17 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
 
           <button
             type="button"
+            disabled={(isPaused && !isMicActive) || isResuming}
             onClick={() => void startVoiceConnection()}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition disabled:opacity-45 ${
               isMicActive
                 ? "bg-red-600 text-white hover:bg-red-700"
                 : "bg-blue-600 text-white hover:bg-blue-700"
             }`}
-            title={isMicActive ? "End Live Voice" : "Start Live Voice"}
+            title={isMicActive ? "End Live Voice" : hasStarted ? "Reconnect Mic" : "Start Lesson & Connect Mic"}
           >
             {isMicActive ? <Square size={14} /> : <Mic size={15} />}
-            <span className="hidden sm:inline">{isMicActive ? "Stop" : "Speak"}</span>
+            <span className="hidden sm:inline">{isMicActive ? "Stop" : hasStarted ? "Speak" : "Start"}</span>
           </button>
         </div>
       </div>

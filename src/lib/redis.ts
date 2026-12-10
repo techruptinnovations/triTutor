@@ -8,6 +8,22 @@ const globalForRedis = globalThis as unknown as {
   tritutorIngestionQueue?: Queue;
 };
 
+export function formatRedisError(err: unknown): string {
+  if (err && typeof err === "object") {
+    const agg = err as { message?: string; code?: string; errors?: unknown[] };
+    if (Array.isArray(agg.errors) && agg.errors.length > 0) {
+      const inner = agg.errors
+        .map((e) => (e instanceof Error ? e.message || (e as { code?: string }).code || String(e) : String(e)))
+        .filter(Boolean)
+        .join("; ");
+      if (inner) return inner;
+    }
+    if (typeof agg.message === "string" && agg.message.trim()) return agg.message;
+    if (typeof agg.code === "string" && agg.code.trim()) return agg.code;
+  }
+  return String(err ?? "Unknown Redis error");
+}
+
 export function getRedisConnectionOptions() {
   const url = new URL(env.redisUrl);
   return {
@@ -46,7 +62,7 @@ export async function assertIngestionRedisReachable(timeoutMs = 3000): Promise<v
     await client.connect();
     await client.ping();
   } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
+    const detail = formatRedisError(err);
     throw new ServiceUnavailableError(
       `Redis ingestion queue is unreachable (${detail}). Ensure Redis is running before queueing video processing.`
     );

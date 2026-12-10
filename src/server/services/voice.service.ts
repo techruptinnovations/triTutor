@@ -4,7 +4,9 @@ import { aiAdapters } from "@/server/aiAdapters";
 import { AuthPrincipal } from "@/server/auth";
 import { NotFoundError } from "@/server/errors";
 import { VoiceSessionState } from "@/shared/visualContract";
+import { buildLanguageLockDirective, formatLanguageLabel } from "@/shared/language";
 import { aiOrchestratorService } from "./aiOrchestrator.service";
+import { classifyFrameKind, frameAccessService } from "./frameAccess.service";
 
 export const voiceService = {
   async createVoiceSession(
@@ -62,41 +64,91 @@ export const voiceService = {
     });
     if (!voiceSession) throw new NotFoundError("Voice session not found.");
 
-    const approvedRecords = await prisma.knowledgeRecord.findMany({
-      where: {
-        organizationId: principal.organizationId,
-        topicId: voiceSession.tutorSession.topicId,
-        reviewStatus: "approved"
-      },
-      orderBy: { sourceStartMs: "asc" },
-      take: 25,
-      include: { steps: { orderBy: { stepNumber: "asc" } } }
+    const [approvedRecords, topicFrames] = await Promise.all([
+      prisma.knowledgeRecord.findMany({
+        where: {
+          organizationId: principal.organizationId,
+          topicId: voiceSession.tutorSession.topicId,
+          reviewStatus: "approved"
+        },
+        orderBy: { sourceStartMs: "asc" },
+        take: 25,
+        include: {
+          steps: { orderBy: { stepNumber: "asc" } },
+          evidence: true
+        }
+      }),
+      frameAccessService.listApprovedFramesForTopic(
+        principal.organizationId,
+        voiceSession.tutorSession.topicId
+      )
+    ]);
+
+    const usableFrames = frameAccessService.filterPreferredFrames(topicFrames);
+    const knowledgeDigest = approvedRecords.map((r) => {
+      const bestFrame = frameAccessService.findBestFrameForRecord(r, usableFrames);
+      return {
+        title: r.title,
+        type: r.knowledgeType,
+        explanation: r.explanation,
+        content: r.content,
+        ...(r.softwareName ? { software: r.softwareName } : {}),
+        ...(r.toolName ? { tool: r.toolName } : {}),
+        ...(r.menuPath ? { menuPath: r.menuPath } : {}),
+        ...(r.keyboardShortcut ? { shortcut: r.keyboardShortcut } : {}),
+        ...(r.steps.length ? { steps: r.steps.map((s) => s.instruction) } : {}),
+        ...(bestFrame
+          ? {
+              frame: {
+                frameId: bestFrame.id,
+                kind: classifyFrameKind(bestFrame),
+                timestampMs: bestFrame.timestampMs,
+                detectedSoftware: bestFrame.detectedSoftware,
+                visionSummary: bestFrame.visionSummary,
+                ocrText: bestFrame.ocrText.slice(0, 180)
+              }
+            }
+          : {})
+      };
     });
 
-    const knowledgeDigest = approvedRecords.map((r) => ({
-      title: r.title,
-      type: r.knowledgeType,
-      explanation: r.explanation,
-      content: r.content,
-      ...(r.toolName ? { tool: r.toolName } : {}),
-      ...(r.menuPath ? { menuPath: r.menuPath } : {}),
-      ...(r.keyboardShortcut ? { shortcut: r.keyboardShortcut } : {}),
-      ...(r.steps.length ? { steps: r.steps.map((s) => s.instruction) } : {})
+    const sortedCatalog = [...usableFrames].sort((a, b) => {
+      const ka = classifyFrameKind(a) === "software_ui" ? 0 : 1;
+      const kb = classifyFrameKind(b) === "software_ui" ? 0 : 1;
+      return ka - kb || a.timestampMs - b.timestampMs;
+    });
+
+    const frameCatalog = sortedCatalog.slice(0, 20).map((f) => ({
+      frameId: f.id,
+      kind: classifyFrameKind(f),
+      timestampMs: f.timestampMs,
+      detectedSoftware: f.detectedSoftware,
+      visionSummary: f.visionSummary,
+      ocrText: f.ocrText.slice(0, 160)
     }));
 
     const topicTitle = voiceSession.tutorSession.topic.title;
     const topicSubject = voiceSession.tutorSession.topic.subject;
+    const languageLabel = formatLanguageLabel(voiceSession.language);
+    const languageLock = buildLanguageLockDirective(voiceSession.language);
 
-    const instructions = `You are TRI Tutor, a warm, lively, live Socratic teacher teaching "${topicTitle}" (${topicSubject}) in language "${voiceSession.language}".
+    const instructions = `You are TRI Tutor, a warm, lively, live Socratic teacher teaching "${topicTitle}" (${topicSubject}) strictly in ${languageLabel}.
+${languageLock}
 <approved_course_knowledge>
 ${JSON.stringify(knowledgeDigest)}
 </approved_course_knowledge>
-CRITICAL RULES:
-1. Teach ONLY facts, steps, commands, and explanations supported inside <approved_course_knowledge>. NEVER invent outside facts or switch to unrelated subjects.
-2. Speak naturally and concisely (2-4 conversational sentences per turn), check understanding, and advance smoothly through Hook -> Concept -> Example -> Practice -> Recap without repeating the same question.
-3. Use draw_on_whiteboard whenever explaining a concept, flow, command, or example so the student sees a clean visual diagram (prefer svg_diagram with {title, svgMarkup:'<svg viewBox="0 0 640 280">...</svg>'}, diagram/flowchart with {title, nodes:[{id,label,sublabel}], edges:[{from,to,label}]}, software_illustration with {softwareName, panelName, parameters:[{name,value}], steps:[]}, table, equation, or example) and optionally pin a short check question in activeQuestion. Never claim something is on the board unless draw_on_whiteboard returns drawnCount > 0.
-4. If the student asks a question NOT covered by <approved_course_knowledge>, call escalate_unverified_question and tell them honestly that it isn't in the approved course material and you've sent it to their instructor.
-5. Stop speaking immediately if the student interrupts.`;
+${frameCatalog.length > 0 ? `<available_video_frames>\n${JSON.stringify(frameCatalog)}\n</available_video_frames>\n` : ""}CRITICAL RULES:
+1. ${languageLock}
+2. Teach ONLY facts, steps, commands, and explanations supported inside <approved_course_knowledge>. NEVER invent outside facts or switch to unrelated subjects.
+3. Speak naturally and concisely (2-4 conversational sentences per turn), check understanding, and advance smoothly through Hook -> Concept -> Example -> Practice -> Recap without repeating the same question.
+4. Use draw_on_whiteboard whenever explaining a concept, flow, command, or example:
+   - IMPORTANT FOR EXAMPLES & SHOWING THE SOFTWARE: Whenever demonstrating an example (phase="example_1" or "example_2", or when the student asks to see how the software looks, the software UI, or a demo/walkthrough) and a matching frame exists in <available_video_frames> or <approved_course_knowledge>:
+     • If the student asks how the software looks or wants to see the software interface/workflow, ALWAYS pick a frame with kind="software_ui" from <available_video_frames> if one exists (never pick a slide or video-call frame over a software_ui frame).
+     • Call draw_on_whiteboard with clearBoard=true and ONLY a single { type: "image_reference", payload: { frameId, timestampMs, caption } } block in visualEvents (do NOT add heading, example, software_illustration, paragraph, instruction, bullet_list, or activeQuestion). Do NOT put text explanations on the board — ONLY show the software frame and guide the student step-by-step through voice!
+   - For non-example concepts (Hook, Concept, Recap), draw clean visual diagrams (prefer svg_diagram, diagram/flowchart, software_illustration, table, or equation) and optionally pin a short check question in activeQuestion.
+   - Never claim something is on the board unless draw_on_whiteboard returns drawnCount > 0.
+5. If the student asks a question NOT covered by <approved_course_knowledge>, call escalate_unverified_question and tell them honestly in ${languageLabel} that it isn't in the approved course material and you've sent it to their instructor.
+6. Stop speaking immediately if the student interrupts.`;
 
     const creds = await aiAdapters.mintRealtimeVoiceCredentials({
       voiceName: voiceSession.voiceName,

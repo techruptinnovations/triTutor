@@ -5,6 +5,7 @@ import { aiAdapters } from "@/server/aiAdapters";
 import { AuthPrincipal, assertRoles } from "@/server/auth";
 import { BadRequestError, NotFoundError } from "@/server/errors";
 import { getPrivateStorage } from "@/server/storage";
+import { frameAccessService } from "./frameAccess.service";
 
 export const knowledgeService = {
   async listKnowledge(
@@ -157,13 +158,26 @@ export const knowledgeService = {
       return rec;
     });
 
-    // When approved, sync pgvector embedding if OpenAI key is configured
+    // When approved, sync pgvector embedding and approve associated frames for student display
     if (decision === "approved") {
       await this.upsertEmbeddingForRecord(updated.id, "approved").catch(() => undefined);
       await prisma.knowledgeEmbedding.updateMany({
         where: { knowledgeRecordId: updated.id },
         data: { reviewStatus: "approved" }
       });
+      const recWithLinks = await prisma.knowledgeRecord.findUnique({
+        where: { id: updated.id },
+        select: {
+          sourceVideoId: true,
+          sourceStartMs: true,
+          sourceEndMs: true,
+          evidence: { select: { extractedFrameId: true } },
+          steps: { select: { frameId: true } }
+        }
+      });
+      if (recWithLinks) {
+        await frameAccessService.approveFramesForRecords(principal.organizationId, [recWithLinks]);
+      }
     } else {
       await prisma.knowledgeEmbedding.updateMany({
         where: { knowledgeRecordId: updated.id },
@@ -225,6 +239,10 @@ export const knowledgeService = {
     for (const t of targets) {
       await this.upsertEmbeddingForRecord(t.id, "approved").catch(() => undefined);
     }
+    await prisma.extractedFrame.updateMany({
+      where: { organizationId: principal.organizationId, sourceVideoId: video.id },
+      data: { isApprovedForStudent: true }
+    });
 
     return { sourceVideoId: video.id, approvedCount: targets.length };
   },

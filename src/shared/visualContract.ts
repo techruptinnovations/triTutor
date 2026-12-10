@@ -87,6 +87,7 @@ export const VisualEventPayloadMap = {
     signedUrl: z.string().optional(),
     timestampMs: z.number().int().nonnegative(),
     caption: z.string(),
+    detectedSoftware: z.string().nullable().optional(),
     annotations: z.array(z.object({ label: z.string(), xPct: z.number(), yPct: z.number() })).default([])
   }),
   software_illustration: z.object({

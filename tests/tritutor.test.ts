@@ -17,6 +17,13 @@ import {
   verifySessionToken
 } from "@/server/auth";
 import { getPrivateStorage, verifyLocalSignature } from "@/server/storage";
+import { formatRedisError } from "@/lib/redis";
+import { buildLanguageLockDirective, formatLanguageLabel } from "@/shared/language";
+import {
+  buildSessionFrameUrl,
+  classifyFrameKind,
+  frameAccessService
+} from "@/server/services/frameAccess.service";
 import { TeachingResponseSchema, VisualEventSchema } from "@/shared/visualContract";
 
 describe("TRI Tutor Security & Auth", () => {
@@ -184,5 +191,156 @@ describe("Visual Event Contract & AI JSON Repair", () => {
     expect(events[2].type).toBe("svg_diagram");
     expect(events[3].type).toBe("diagram");
     expect(events[4].type).toBe("table");
+  });
+
+  it("normalizes image_reference events and matches best software frame for examples", () => {
+    const events = normalizeVisualEventsList([
+      {
+        type: "image_reference",
+        payload: { id: "frame-42", timestampMs: 12450, title: "Blender Glare Node Setup" }
+      }
+    ]);
+    expect(events).toHaveLength(1);
+    expect(events[0].type).toBe("image_reference");
+    if (events[0].type === "image_reference") {
+      expect(events[0].payload.frameId).toBe("frame-42");
+      expect(events[0].payload.timestampMs).toBe(12450);
+      expect(events[0].payload.caption).toBe("Blender Glare Node Setup");
+    }
+
+    expect(buildSessionFrameUrl("sess-1", "frame-42")).toBe("/api/tutor/sessions/sess-1/frames/frame-42");
+
+    const frames = [
+      {
+        id: "f-1",
+        sourceVideoId: "vid-1",
+        timestampMs: 4000,
+        storageKey: "k1",
+        ocrText: "File Edit View",
+        visionSummary: "Empty workspace",
+        detectedSoftware: "Blender"
+      },
+      {
+        id: "f-2",
+        sourceVideoId: "vid-1",
+        timestampMs: 18500,
+        storageKey: "k2",
+        ocrText: "Glare Threshold 1.0 Mix 0.0",
+        visionSummary: "Compositor node editor showing Glare node connected",
+        detectedSoftware: "Blender"
+      }
+    ];
+
+    const matchedByWindow = frameAccessService.findBestFrameForRecord(
+      {
+        id: "rec-1",
+        sourceVideoId: "vid-1",
+        title: "Adding a Glare Node",
+        explanation: "Connect the Glare node in the compositor and set Threshold to 1.0.",
+        content: "Glare node compositor threshold 1.0",
+        knowledgeType: "example",
+        softwareName: "Blender",
+        toolName: "Glare",
+        sourceStartMs: 17000,
+        sourceEndMs: 21000,
+        evidence: [],
+        steps: []
+      },
+      frames
+    );
+    expect(matchedByWindow?.id).toBe("f-2");
+
+    const matchedDirect = frameAccessService.findBestFrameForRecord(
+      {
+        id: "rec-2",
+        sourceVideoId: "vid-1",
+        title: "Workspace overview",
+        explanation: "Overview",
+        content: "Workspace",
+        knowledgeType: "concept",
+        softwareName: "Blender",
+        toolName: null,
+        sourceStartMs: 15000,
+        sourceEndMs: 20000,
+        evidence: [{ extractedFrameId: "f-1", startMs: 4000, endMs: 5000 }],
+        steps: []
+      },
+      frames
+    );
+    expect(matchedDirect?.id).toBe("f-1");
+  });
+
+  it("formats Node AggregateError messages from Redis connection failures", () => {
+    const agg = new AggregateError(
+      [new Error("connect ECONNREFUSED ::1:6379"), new Error("connect ECONNREFUSED 127.0.0.1:6379")],
+      ""
+    );
+    expect(formatRedisError(agg)).toBe(
+      "connect ECONNREFUSED ::1:6379; connect ECONNREFUSED 127.0.0.1:6379"
+    );
+  });
+
+  it("excludes video_call and blank frames and prioritizes software_ui frames", () => {
+    const zoomFrame = {
+      id: "f-zoom",
+      sourceVideoId: "vid-1",
+      timestampMs: 381640,
+      storageKey: "k-zoom",
+      ocrText: "PLANNING + CONTEXT",
+      visionSummary: "The image shows a video conferencing interface with multiple participants and a slide.",
+      detectedSoftware: null
+    };
+    const blankFrame = {
+      id: "f-blank",
+      sourceVideoId: "vid-1",
+      timestampMs: 930080,
+      storageKey: "k-blank",
+      ocrText: "",
+      visionSummary: "[TRANSITION] no visible content",
+      detectedSoftware: null
+    };
+    const softwareUiFrame = {
+      id: "f-ui",
+      sourceVideoId: "vid-1",
+      timestampMs: 908000,
+      storageKey: "k-ui",
+      ocrText: "app.weavy.ai ARCHITECT V2.1 6,795 credits Share",
+      visionSummary: "[SOFTWARE_UI] Weavy node canvas showing Architect V2.1 workflow.",
+      detectedSoftware: "Weavy"
+    };
+
+    expect(classifyFrameKind(zoomFrame)).toBe("video_call");
+    expect(classifyFrameKind(blankFrame)).toBe("blank");
+    expect(classifyFrameKind(softwareUiFrame)).toBe("software_ui");
+
+    const filtered = frameAccessService.filterPreferredFrames([zoomFrame, blankFrame, softwareUiFrame]);
+    expect(filtered.map((f) => f.id)).toEqual(["f-ui"]);
+
+    const best = frameAccessService.findBestFrameForRecord(
+      {
+        id: "rec-1",
+        sourceVideoId: "vid-1",
+        title: "Core workflow in Weave",
+        explanation: "Show how the software interface looks.",
+        content: "Weave canvas",
+        knowledgeType: "workflow",
+        softwareName: "Figma Weave",
+        toolName: "Architect",
+        sourceStartMs: 180000,
+        sourceEndMs: 390000,
+        evidence: [{ extractedFrameId: "f-zoom", startMs: 381640, endMs: 382000 }],
+        steps: []
+      },
+      [zoomFrame, blankFrame, softwareUiFrame]
+    );
+    expect(best?.id).toBe("f-ui");
+  });
+
+  it("builds strict language lock directives for selected tutoring language", () => {
+    expect(formatLanguageLabel("en")).toBe("English");
+    expect(formatLanguageLabel("hi")).toBe("Hindi");
+    const lock = buildLanguageLockDirective("en");
+    expect(lock).toContain("English");
+    expect(lock).toContain("Never switch languages");
   });
 });

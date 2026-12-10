@@ -449,24 +449,60 @@ export function WhiteboardRenderer({
               </div>
             );
 
-          case "image_reference":
+          case "image_reference": {
+            const totalSec = Math.max(0, Math.floor(Number(p.timestampMs ?? 0) / 1000));
+            const mm = Math.floor(totalSec / 60);
+            const ss = String(totalSec % 60).padStart(2, "0");
+            const annotations = Array.isArray(p.annotations)
+              ? (p.annotations as Array<{ label: string; xPct: number; yPct: number }>)
+              : [];
             return (
-              <div key={block.blockId} className={`rounded-2xl border border-slate-200 p-4 ${ring}`}>
-                <div className="mb-2 flex items-center justify-between text-xs text-slate-500">
-                  <span className="font-semibold text-slate-700">Approved Reference Frame</span>
-                  <span>{(Number(p.timestampMs ?? 0) / 1000).toFixed(1)}s</span>
+              <div key={block.blockId} className={`rounded-2xl border border-slate-200 bg-white p-4 shadow-sm ${ring}`}>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                      Video Software Frame
+                    </span>
+                    {p.detectedSoftware ? (
+                      <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
+                        {String(p.detectedSoftware)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <span className="font-mono text-[11px] font-semibold text-slate-500">
+                    {mm}:{ss}
+                  </span>
                 </div>
                 {p.signedUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={String(p.signedUrl)}
-                    alt={String(p.caption ?? "Approved frame")}
-                    className="max-h-72 w-full rounded-xl border border-slate-200 object-contain"
-                  />
+                  <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-950">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={String(p.signedUrl)}
+                      alt={String(p.caption ?? "Video software frame")}
+                      className="max-h-[70vh] w-full object-contain"
+                    />
+                    {annotations.map((ann, idx) => (
+                      <div
+                        key={idx}
+                        style={{ left: `${ann.xPct}%`, top: `${ann.yPct}%` }}
+                        className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-white bg-blue-600/95 px-2 py-0.5 text-[10px] font-bold text-white shadow"
+                      >
+                        {ann.label}
+                      </div>
+                    ))}
+                  </div>
                 ) : null}
-                <p className="mt-2 text-xs text-slate-600">{String(p.caption ?? "")}</p>
+                {p.caption ? (
+                  <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-slate-500">
+                    <span>{String(p.caption)}</span>
+                    <span className="shrink-0 text-[11px] font-medium text-blue-600">
+                      Voice-guided walkthrough
+                    </span>
+                  </div>
+                ) : null}
               </div>
             );
+          }
 
           case "practice_question":
             return (

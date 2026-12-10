@@ -8,7 +8,7 @@ import { UnrecoverableError, Worker } from "bullmq";
 import { prisma } from "../src/lib/db";
 import { env } from "../src/lib/env";
 import { logger } from "../src/lib/logger";
-import { getRedisConnectionOptions } from "../src/lib/redis";
+import { formatRedisError, getRedisConnectionOptions } from "../src/lib/redis";
 import { aiAdapters } from "../src/server/aiAdapters";
 import { ConfigurationError } from "../src/server/errors";
 import { knowledgeService } from "../src/server/services/knowledge.service";
@@ -85,6 +85,17 @@ async function extractAudio(videoPath: string, outAudioPath: string): Promise<bo
   }
 }
 
+function filterBlankFrames(
+  items: Array<{ path: string; timestampMs: number; reason: "scene_change" | "interval_fallback" }>
+) {
+  if (items.length <= 2) return items;
+  const sizes = items.map((i) => fs.statSync(i.path).size).sort((a, b) => a - b);
+  const median = sizes[Math.floor(sizes.length / 2)] || 0;
+  const minBytes = Math.max(5000, Math.round(median * 0.28));
+  const kept = items.filter((i) => fs.statSync(i.path).size >= minBytes);
+  return kept.length > 0 ? kept : items;
+}
+
 async function extractSceneAndFallbackFrames(
   videoPath: string,
   outDir: string,
@@ -94,6 +105,11 @@ async function extractSceneAndFallbackFrames(
   const threshold = env.media.sceneThreshold;
   const maxFrames = env.media.maxFrames;
 
+  const sceneItems: Array<{
+    path: string;
+    timestampMs: number;
+    reason: "scene_change" | "interval_fallback";
+  }> = [];
   try {
     const { stderr } = await execFileAsync(env.media.ffmpegPath, [
       "-y",
@@ -104,7 +120,7 @@ async function extractSceneAndFallbackFrames(
       "-vsync",
       "vfr",
       "-frames:v",
-      String(maxFrames),
+      String(maxFrames * 3),
       path.join(outDir, "scene_%04d.jpg")
     ]);
 
@@ -113,37 +129,53 @@ async function extractSceneAndFallbackFrames(
       .filter((f) => f.startsWith("scene_") && f.endsWith(".jpg"))
       .sort();
 
-    if (files.length >= 2) {
+    if (files.length >= 1) {
       const timestamps: number[] = [];
       const regex = /pts_time:([0-9.]+)/g;
       let match: RegExpExecArray | null;
       while ((match = regex.exec(stderr)) !== null) {
         timestamps.push(Math.round(Number(match[1]) * 1000));
       }
-      return files.map((file, idx) => ({
+      const raw = files.map((file, idx) => ({
         path: path.join(outDir, file),
         timestampMs:
           timestamps[idx] ?? Math.round(((idx + 1) / (files.length + 1)) * durationSeconds * 1000),
         reason: "scene_change" as const
       }));
+
+      // Keep the settled (latest) frame in rapid <2.5s transition bursts
+      const nonBlank = filterBlankFrames(raw);
+      for (const item of nonBlank) {
+        const prev = sceneItems[sceneItems.length - 1];
+        if (prev && item.timestampMs - prev.timestampMs < 2500) {
+          sceneItems[sceneItems.length - 1] = item;
+        } else {
+          sceneItems.push(item);
+        }
+      }
     }
   } catch {
     // Fallback to uniform adaptive sampling
   }
 
-  const interval = Math.max(4, Math.ceil(durationSeconds / Math.min(maxFrames, 16)));
-  await execFileAsync(env.media.ffmpegPath, [
-    "-y",
-    "-i",
-    videoPath,
-    "-vf",
-    `fps=1/${interval}`,
-    "-frames:v",
-    String(maxFrames),
-    path.join(outDir, "interval_%04d.jpg")
-  ]);
+  // Always sample uniform intervals so long software UI demos with subtle pixel changes are captured
+  const interval = Math.max(12, Math.ceil(durationSeconds / Math.min(maxFrames, 20)));
+  try {
+    await execFileAsync(env.media.ffmpegPath, [
+      "-y",
+      "-i",
+      videoPath,
+      "-vf",
+      `fps=1/${interval}`,
+      "-frames:v",
+      String(maxFrames),
+      path.join(outDir, "interval_%04d.jpg")
+    ]);
+  } catch {
+    // Ignore if interval sampling fails on very short clips
+  }
 
-  return fs
+  const intervalRaw = fs
     .readdirSync(outDir)
     .filter((f) => f.startsWith("interval_") && f.endsWith(".jpg"))
     .sort()
@@ -152,6 +184,28 @@ async function extractSceneAndFallbackFrames(
       timestampMs: idx * interval * 1000,
       reason: "interval_fallback" as const
     }));
+  const intervalClean = filterBlankFrames(intervalRaw);
+
+  const merged: Array<{ path: string; timestampMs: number; reason: "scene_change" | "interval_fallback" }> = [
+    ...sceneItems
+  ];
+  for (const iv of intervalClean) {
+    const tooClose = merged.some((m) => Math.abs(m.timestampMs - iv.timestampMs) < 18000);
+    if (!tooClose) {
+      merged.push(iv);
+    }
+  }
+
+  merged.sort((a, b) => a.timestampMs - b.timestampMs);
+  if (merged.length <= maxFrames) return merged;
+
+  // Evenly thin out if merged exceeds maxFrames
+  const step = merged.length / maxFrames;
+  const thinned: typeof merged = [];
+  for (let i = 0; i < maxFrames; i++) {
+    thinned.push(merged[Math.min(merged.length - 1, Math.floor(i * step))]);
+  }
+  return thinned;
 }
 
 export async function processVideoJob(jobId: string) {
@@ -492,7 +546,10 @@ if (require.main === module) {
   );
   logger.info("worker.started", { queue: env.media.queueName });
   worker.on("error", (err) => {
-    logger.error("worker.error", { queue: env.media.queueName, error: err.message });
+    logger.error("worker.error", {
+      queue: env.media.queueName,
+      error: formatRedisError(err)
+    });
   });
 
   const shutdown = async () => {

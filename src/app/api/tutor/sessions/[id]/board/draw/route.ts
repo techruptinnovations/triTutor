@@ -7,6 +7,11 @@ import { normalizeVisualEventsList } from "@/server/aiAdapters";
 import { resolvePrincipal } from "@/server/auth";
 import { jsonError, jsonOk } from "@/server/errors";
 import { aiOrchestratorService } from "@/server/services/aiOrchestrator.service";
+import {
+  buildSessionFrameUrl,
+  classifyFrameKind,
+  frameAccessService
+} from "@/server/services/frameAccess.service";
 import { whiteboardService } from "@/server/services/whiteboard.service";
 import { VisualEventInput } from "@/shared/visualContract";
 
@@ -34,16 +39,105 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
       });
     }
 
-    const contentBlocks = normalized.filter((e) => e.type !== "clear_board" && e.type !== "remove_block");
+    const topicFrames = await frameAccessService.listApprovedFramesForTopic(
+      principal.organizationId,
+      session.topicId
+    );
+    const preferredFrames = frameAccessService.filterPreferredFrames(topicFrames);
+    const frameById = new Map(topicFrames.map((f) => [f.id, f]));
+
+    // Authorize & hydrate image_reference events; swap video_call/blank frames to real software/slide frames when available
+    const hydrated: VisualEventInput[] = [];
+    for (const evt of normalized) {
+      if (evt.type === "image_reference") {
+        let frame = frameById.get(evt.payload.frameId);
+        if (!frame) continue;
+        const kind = classifyFrameKind(frame);
+        if ((kind === "video_call" || kind === "blank") && preferredFrames.length > 0) {
+          const better = await frameAccessService.findBestFrameForExampleText(
+            principal.organizationId,
+            session.topicId,
+            evt.payload.caption || "software interface"
+          );
+          if (better) frame = better;
+        }
+        hydrated.push({
+          type: "image_reference",
+          payload: {
+            ...evt.payload,
+            frameId: frame.id,
+            signedUrl: buildSessionFrameUrl(session.id, frame.id),
+            timestampMs: frame.timestampMs,
+            detectedSoftware: frame.detectedSoftware,
+            caption: evt.payload.caption || frame.visionSummary || "Video Software Frame"
+          }
+        });
+      } else {
+        hydrated.push(evt);
+      }
+    }
+
+    const isExampleTurn =
+      body.phase === "example_1" ||
+      body.phase === "example_2" ||
+      hydrated.some((e) => e.type === "example");
+
+    let finalEvents = hydrated;
+    let forceFrameOnly = false;
+
+    if (isExampleTurn) {
+      const existingFrameEvents = hydrated.filter((e) => e.type === "image_reference");
+      if (existingFrameEvents.length > 0) {
+        finalEvents = existingFrameEvents;
+        forceFrameOnly = true;
+      } else if (topicFrames.length > 0) {
+        const searchHint = hydrated
+          .map((e) => JSON.stringify(e.payload))
+          .join(" ");
+        const matched = await frameAccessService.findBestFrameForExampleText(
+          principal.organizationId,
+          session.topicId,
+          searchHint
+        );
+        if (matched) {
+          const exampleHeading = hydrated.find((e) => e.type === "heading" || e.type === "example");
+          const captionFromHeading =
+            exampleHeading?.type === "heading"
+              ? exampleHeading.payload.text
+              : exampleHeading?.type === "example"
+                ? exampleHeading.payload.title
+                : undefined;
+          finalEvents = [
+            {
+              type: "image_reference",
+              payload: {
+                frameId: matched.id,
+                signedUrl: buildSessionFrameUrl(session.id, matched.id),
+                timestampMs: matched.timestampMs,
+                detectedSoftware: matched.detectedSoftware,
+                caption: captionFromHeading || matched.visionSummary || "Video Software Frame",
+                annotations: []
+              }
+            }
+          ];
+          forceFrameOnly = true;
+        }
+      }
+    }
+
+    const contentBlocks = finalEvents.filter((e) => e.type !== "clear_board" && e.type !== "remove_block");
     const eventsToAppend: VisualEventInput[] = [];
 
     // Only clear the board when there are actual new visual blocks to draw
-    if (body.clearBoard && contentBlocks.length > 0 && !normalized.some((e) => e.type === "clear_board")) {
-      eventsToAppend.push({ type: "clear_board", payload: { reason: "new_concept" } });
+    if ((body.clearBoard || forceFrameOnly) && contentBlocks.length > 0 && !finalEvents.some((e) => e.type === "clear_board")) {
+      eventsToAppend.push({
+        type: "clear_board",
+        payload: { reason: forceFrameOnly ? "example_frame" : "new_concept" }
+      });
     }
-    eventsToAppend.push(...normalized);
+    eventsToAppend.push(...finalEvents);
 
-    if (body.activeQuestion?.trim() && !normalized.some((e) => e.type === "practice_question")) {
+    if (!forceFrameOnly && body.activeQuestion?.trim() && !finalEvents.some((e) => e.type === "practice_question")) {
       eventsToAppend.push({
         type: "practice_question",
         payload: {

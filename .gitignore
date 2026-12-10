@@ -15,6 +15,7 @@ next-env.d.ts
 
 # Local media storage (uploaded source videos & extracted frames)
 storage/
+sourcevideo
 
 
 # Logs & OS files
