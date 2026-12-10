@@ -18,12 +18,12 @@ import {
   PauseCircle,
   Pencil,
   Send,
-  Sparkles,
   Square,
   Type,
   Wrench,
   X
 } from "lucide-react";
+import { BrandLogo } from "@/components/BrandLogo";
 import { RoleGate } from "@/components/RoleGate";
 import { WhiteboardRenderer } from "@/components/WhiteboardRenderer";
 import { apiFetch } from "@/lib/apiClient";
@@ -981,9 +981,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       <header className="fw-no-print flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
         <div className="flex items-center gap-3">
           <Link href="/learn" className="flex items-center gap-2 text-slate-900">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
-              <Sparkles size={16} />
-            </div>
+            <BrandLogo size="sm" showText={false} />
           </Link>
           <div>
             <div className="text-sm font-extrabold leading-tight text-slate-900">

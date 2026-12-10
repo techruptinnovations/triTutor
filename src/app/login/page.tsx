@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React, { useState } from "react";
-import { Sparkles } from "lucide-react";
+import { BrandLogo } from "@/components/BrandLogo";
 import { apiFetch, SessionUser } from "@/lib/apiClient";
 
 export default function LoginPage() {
@@ -33,15 +33,7 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
       <div className="fw-card w-full max-w-md p-8">
-        <div className="mb-6 flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white">
-            <Sparkles size={18} />
-          </div>
-          <div>
-            <div className="text-lg font-extrabold text-slate-900">TRI Tutor</div>
-            <div className="text-xs text-slate-500">Sign in to your workspace</div>
-          </div>
-        </div>
+        <BrandLogo subtitle="Sign in to your workspace" className="mb-6" />
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

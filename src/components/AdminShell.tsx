@@ -11,10 +11,10 @@ import {
   LayoutDashboard,
   LogOut,
   Settings,
-  Sparkles,
   Users
 } from "lucide-react";
 import { apiFetch } from "@/lib/apiClient";
+import { BrandLogo } from "./BrandLogo";
 import { RoleGate } from "./RoleGate";
 
 const ADMIN_NAV = [
@@ -42,16 +42,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         <div className="flex min-h-screen bg-slate-50">
           <aside className="flex w-64 shrink-0 flex-col justify-between border-r border-slate-200 bg-white px-4 py-5">
             <div className="space-y-6">
-              <Link href="/admin/dashboard" className="flex items-center gap-2.5 px-2">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
-                  <Sparkles size={18} />
-                </div>
-                <div>
-                  <div className="text-base font-extrabold tracking-tight text-slate-900">
-                    TRI Tutor
-                  </div>
-                  <div className="text-[11px] font-medium text-slate-500">Instructor Studio</div>
-                </div>
+              <Link href="/admin/dashboard" className="block px-2">
+                <BrandLogo titleSize="base" subtitle="Instructor Studio" />
               </Link>
 
               <nav className="space-y-1">

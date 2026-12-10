@@ -1,16 +1,12 @@
 import Link from "next/link";
-import { ArrowRight, BookOpen, Brain, Mic, ShieldCheck, Sparkles, UploadCloud } from "lucide-react";
+import { ArrowRight, BookOpen, Brain, Mic, ShieldCheck, UploadCloud } from "lucide-react";
+import { BrandLogo } from "@/components/BrandLogo";
 
 export default function HomePage() {
   return (
     <div className="min-h-screen bg-gradient-to-b from-white via-slate-50 to-blue-50/40">
       <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
-            <Sparkles size={18} />
-          </div>
-          <span className="text-lg font-extrabold tracking-tight text-slate-900">TRI Tutor</span>
-        </div>
+        <BrandLogo />
         <div className="flex items-center gap-3">
           <Link href="/login" className="fw-btn-secondary">
             Sign in
