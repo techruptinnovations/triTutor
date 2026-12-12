@@ -44,10 +44,10 @@ export default function ForgotPasswordPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 dark:bg-slate-950">
       <div className="fw-card w-full max-w-md p-8">
         <BrandLogo className="mb-5" />
-        <h1 className="text-lg font-extrabold text-slate-900">Reset TRI Tutor Password</h1>
+        <h1 className="text-lg font-extrabold text-slate-900 dark:text-white">Reset Lighthouse Tutor Password</h1>
         {msg ? <p className="mt-2 text-xs text-emerald-700">{msg}</p> : null}
         {err ? <p className="mt-2 text-xs text-red-600">{err}</p> : null}
 

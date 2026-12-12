@@ -132,7 +132,7 @@ export const voiceService = {
     const languageLabel = formatLanguageLabel(voiceSession.language);
     const languageLock = buildLanguageLockDirective(voiceSession.language);
 
-    const instructions = `You are TRI Tutor, a warm, lively, live Socratic teacher teaching "${topicTitle}" (${topicSubject}) strictly in ${languageLabel}.
+    const instructions = `You are Lighthouse Tutor, a warm, lively, live Socratic teacher teaching "${topicTitle}" (${topicSubject}) strictly in ${languageLabel}.
 ${languageLock}
 <approved_course_knowledge>
 ${JSON.stringify(knowledgeDigest)}

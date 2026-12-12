@@ -48,8 +48,8 @@ export default function AdminDashboardPage() {
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-extrabold text-slate-900">Instructor Studio Overview</h1>
-            <p className="text-sm text-slate-500">
+            <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">Instructor Studio Overview</h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
               Live knowledge extraction metrics, topic publishing readiness, and tutoring activity.
             </p>
           </div>
@@ -72,15 +72,15 @@ export default function AdminDashboardPage() {
             return (
               <div key={s.label} className="fw-card p-5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     {s.label}
                   </span>
-                  <Icon size={17} className="text-blue-600" />
+                  <Icon size={17} className="text-blue-600 dark:text-blue-400" />
                 </div>
-                <div className="mt-2 text-2xl font-extrabold text-slate-900">
+                <div className="mt-2 text-2xl font-extrabold text-slate-900 dark:text-white">
                   {isLoading ? "..." : s.value}
                 </div>
-                <div className="mt-1 text-xs text-slate-500">{s.sub}</div>
+                <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">{s.sub}</div>
               </div>
             );
           })}
@@ -88,23 +88,23 @@ export default function AdminDashboardPage() {
 
         <div className="fw-card p-6">
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">Recent Video Processing Jobs</h2>
-            <Link href="/admin/processing" className="text-xs font-semibold text-blue-600 hover:underline">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Recent Video Processing Jobs</h2>
+            <Link href="/admin/processing" className="text-xs font-semibold text-blue-600 hover:underline dark:text-blue-400">
               View all jobs →
             </Link>
           </div>
           {!data?.recentJobs.length ? (
-            <p className="text-sm text-slate-500">No video processing jobs yet. Upload a video to begin.</p>
+            <p className="text-sm text-slate-500 dark:text-slate-400">No video processing jobs yet. Upload a video to begin.</p>
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {data.recentJobs.map((job) => (
                 <div key={job.id} className="flex items-center justify-between py-3 text-sm">
                   <div>
-                    <div className="font-semibold text-slate-900">{job.sourceVideo.title}</div>
-                    <div className="text-xs text-slate-500">{new Date(job.createdAt).toLocaleString()}</div>
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">{job.sourceVideo.title}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">{new Date(job.createdAt).toLocaleString()}</div>
                   </div>
                   <div className="flex items-center gap-3">
-                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                       {job.status} · {job.progressPercent}%
                     </span>
                   </div>

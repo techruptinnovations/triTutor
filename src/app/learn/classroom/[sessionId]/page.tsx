@@ -247,7 +247,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     if (res.session.messages.length > 0) {
       const lastMsg = res.session.messages[res.session.messages.length - 1];
       setLastSubtitle({
-        speaker: lastMsg.role === "student" ? "You" : "TRI Tutor",
+        speaker: lastMsg.role === "student" ? "You" : "Lighthouse Tutor",
         text: lastMsg.content
       });
     }
@@ -267,7 +267,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       setSession(started.session);
       applyEventsToBoard(started.visualEvents);
       if (started.latestSpeech) {
-        setLastSubtitle({ speaker: "TRI Tutor", text: started.latestSpeech });
+        setLastSubtitle({ speaker: "Lighthouse Tutor", text: started.latestSpeech });
       }
     }
   }, [sessionId, applyEventsToBoard]);
@@ -510,7 +510,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       const refreshed = await apiFetch<{ session: SessionDetail }>(`/api/tutor/sessions/${sessionId}`);
       setSession(refreshed.session);
       setLiveStudentTranscript(null);
-      setLastSubtitle({ speaker: "TRI Tutor", text: res.speech });
+      setLastSubtitle({ speaker: "Lighthouse Tutor", text: res.speech });
 
       if (session.mode !== "text") {
         speakBrowserFallback(res.speech);
@@ -728,7 +728,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
           ) {
             liveTutorTranscriptRef.current += evt.delta;
             setLiveTutorTranscript(liveTutorTranscriptRef.current);
-            setLastSubtitle({ speaker: "TRI Tutor", text: liveTutorTranscriptRef.current });
+            setLastSubtitle({ speaker: "Lighthouse Tutor", text: liveTutorTranscriptRef.current });
           } else if (
             (evt.type === "response.output_audio_transcript.done" ||
               evt.type === "response.audio_transcript.done") &&
@@ -737,7 +737,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             liveTutorTranscriptRef.current = evt.transcript.trim();
             setLiveTutorTranscript(liveTutorTranscriptRef.current);
             if (liveTutorTranscriptRef.current) {
-              setLastSubtitle({ speaker: "TRI Tutor", text: liveTutorTranscriptRef.current });
+              setLastSubtitle({ speaker: "Lighthouse Tutor", text: liveTutorTranscriptRef.current });
             }
           } else if (evt.type === "response.done" || evt.type === "response.cancelled") {
             activeResponseRef.current = false;
@@ -1200,12 +1200,12 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     : liveStudentTranscript?.trim() || latestStudentMessage;
 
   const activeSubtitle = liveTutorTranscript
-    ? { speaker: "TRI Tutor", text: liveTutorTranscript }
+    ? { speaker: "Lighthouse Tutor", text: liveTutorTranscript }
     : voiceState === "processing"
-      ? { speaker: "TRI Tutor", text: "Thinking..." }
+      ? { speaker: "Lighthouse Tutor", text: "Thinking..." }
       : latestTutorMessage
-        ? { speaker: "TRI Tutor", text: latestTutorMessage }
-        : lastSubtitle?.speaker === "TRI Tutor"
+        ? { speaker: "Lighthouse Tutor", text: latestTutorMessage }
+        : lastSubtitle?.speaker === "Lighthouse Tutor"
           ? lastSubtitle
           : null;
 
@@ -1694,7 +1694,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                   }`}
                 >
                   <div className="mb-0.5 text-[10px] font-bold uppercase opacity-75">
-                    {m.role === "student" ? "You" : "TRI Tutor"}
+                    {m.role === "student" ? "You" : "Lighthouse Tutor"}
                   </div>
                   <div className="leading-relaxed">{m.content}</div>
                 </div>
@@ -1709,7 +1709,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
               ) : null}
               {liveTutorTranscript !== null ? (
                 <div className="mr-6 rounded-xl border border-blue-200 bg-blue-50/60 p-3 text-slate-800">
-                  <div className="mb-0.5 text-[10px] font-bold uppercase text-blue-600">TRI Tutor (Speaking)</div>
+                  <div className="mb-0.5 text-[10px] font-bold uppercase text-blue-600">Lighthouse Tutor (Speaking)</div>
                   <div className="leading-relaxed">{liveTutorTranscript || "Speaking..."}</div>
                 </div>
               ) : null}
@@ -1731,7 +1731,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
           <div className="pointer-events-auto mb-2 flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50/95 px-4 py-1.5 text-xs font-semibold text-blue-900 shadow-md backdrop-blur">
             <span>
               {voiceState === "connecting"
-                ? "Connecting microphone and starting TRI Tutor..."
+                ? "Connecting microphone and starting Lighthouse Tutor..."
                 : "Mic is not connected yet — click Start to connect your mic and begin."}
             </span>
             {voiceState !== "connecting" ? (
@@ -1752,7 +1752,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
           </div>
         ) : isResuming ? (
           <div className="pointer-events-auto mb-2 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/95 px-4 py-1.5 text-xs font-semibold text-blue-900 shadow-md backdrop-blur">
-            <span>Waking TRI Tutor — timer will resume as soon as tutor speaks...</span>
+            <span>Waking Lighthouse Tutor — timer will resume as soon as tutor speaks...</span>
           </div>
         ) : isPaused ? (
           <div className="pointer-events-auto mb-2 flex items-center gap-3 rounded-xl border border-amber-300 bg-amber-50/95 px-4 py-1.5 text-xs font-semibold text-amber-900 shadow-md backdrop-blur">

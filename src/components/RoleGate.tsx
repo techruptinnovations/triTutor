@@ -36,8 +36,8 @@ export function RoleGate({
 
   if (isLoading || !user || !allowedRoles.includes(user.role)) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
-        Verifying TRI Tutor workspace access...
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+        Verifying Lighthouse Tutor workspace access...
       </div>
     );
   }

@@ -6,7 +6,7 @@ import { AppProviders } from "@/components/AppProviders";
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 
 export const metadata: Metadata = {
-  title: "TRI Tutor — Real-Time Voice AI Tutoring Platform",
+  title: "Lighthouse Tutor — Real-Time Voice AI Tutoring Platform",
   description:
     "Knowledge-grounded interactive AI voice tutor with live visual whiteboard for specialized educational instruction.",
   icons: {
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={inter.variable}>
+    <html lang="en" className={inter.variable} suppressHydrationWarning>
       <body className="min-h-screen antialiased">
         <AppProviders>{children}</AppProviders>
       </body>

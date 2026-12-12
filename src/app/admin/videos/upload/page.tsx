@@ -78,7 +78,7 @@ export default function AdminVideoUploadPage() {
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900">Upload Source Educational Video</h1>
           <p className="text-sm text-slate-500">
-            Supports MP4, MOV, WebM, and MKV. TRI Tutor extracts transcripts, frames, and structured
+            Supports MP4, MOV, WebM, and MKV. Lighthouse Tutor extracts transcripts, frames, and structured
             knowledge privately.
           </p>
         </div>

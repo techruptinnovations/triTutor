@@ -1,9 +1,16 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 export function AppProviders({ children }: { children: React.ReactNode }) {
+  useEffect(() => {
+    const saved = window.localStorage.getItem("lighthouse_theme");
+    if (saved === "dark" || saved === "light") {
+      document.documentElement.classList.toggle("dark", saved === "dark");
+    }
+  }, []);
+
   const [queryClient] = useState(
     () =>
       new QueryClient({

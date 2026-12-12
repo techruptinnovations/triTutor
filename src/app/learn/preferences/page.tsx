@@ -71,7 +71,7 @@ function PreferencesFormInner() {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(
-      `Hi! I'm TRI Tutor using the ${voiceName} profile at ${pace} pace.`
+      `Hi! I'm Lighthouse Tutor using the ${voiceName} profile at ${pace} pace.`
     );
     u.rate = pace === "slow" ? 0.85 : pace === "fast" ? 1.15 : 1.0;
     window.speechSynthesis.speak(u);
@@ -122,7 +122,7 @@ function PreferencesFormInner() {
       <div>
         <h1 className="text-2xl font-extrabold text-slate-900">Configure Your AI Tutor</h1>
         <p className="text-sm text-slate-500">
-          Customize how TRI Tutor speaks, paces concepts, and draws examples on the whiteboard.
+          Customize how Lighthouse Tutor speaks, paces concepts, and draws examples on the whiteboard.
         </p>
       </div>
 
