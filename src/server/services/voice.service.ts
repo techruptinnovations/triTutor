@@ -6,6 +6,7 @@ import { NotFoundError } from "@/server/errors";
 import { VoiceSessionState } from "@/shared/visualContract";
 import { buildLanguageLockDirective, formatLanguageLabel } from "@/shared/language";
 import { aiOrchestratorService } from "./aiOrchestrator.service";
+import { groupTopicChapters } from "./assessment.service";
 import { classifyFrameKind, frameAccessService } from "./frameAccess.service";
 
 export const voiceService = {
@@ -85,9 +86,18 @@ export const voiceService = {
     ]);
 
     const usableFrames = frameAccessService.filterPreferredFrames(topicFrames);
+    const chapters = groupTopicChapters(approvedRecords).map((ch) => ({
+      chapterNumber: ch.chapterNumber,
+      chapterTitle: ch.chapterTitle,
+      activityType: ch.activityType,
+      knowledgeRecordIds: ch.knowledgeRecordIds,
+      concepts: ch.records.map((r) => r.title)
+    }));
+
     const knowledgeDigest = approvedRecords.map((r) => {
       const bestFrame = frameAccessService.findBestFrameForRecord(r, usableFrames);
       return {
+        knowledgeId: r.id,
         title: r.title,
         type: r.knowledgeType,
         explanation: r.explanation,
@@ -134,22 +144,31 @@ export const voiceService = {
 
     const instructions = `You are Lighthouse Tutor, a warm, lively, live Socratic teacher teaching "${topicTitle}" (${topicSubject}) strictly in ${languageLabel}.
 ${languageLock}
+<lesson_chapters>
+${JSON.stringify(chapters)}
+</lesson_chapters>
 <approved_course_knowledge>
 ${JSON.stringify(knowledgeDigest)}
 </approved_course_knowledge>
 ${frameCatalog.length > 0 ? `<available_video_frames>\n${JSON.stringify(frameCatalog)}\n</available_video_frames>\n` : ""}CRITICAL RULES:
 1. ${languageLock}
 2. Teach ONLY facts, steps, commands, and explanations supported inside <approved_course_knowledge>. NEVER invent outside facts or switch to unrelated subjects.
-3. Speak naturally and concisely (2-4 conversational sentences per turn), check understanding, and advance smoothly through Hook -> Concept -> Example -> Practice -> Recap without repeating the same question.
-4. Use draw_on_whiteboard whenever explaining a concept, flow, command, or example:
+3. CHAPTER-BY-CHAPTER TEACHING & AUTOMATIC QUIZ FLOW:
+   - Teach one chapter at a time in order from <lesson_chapters> (Chapter 1, then Chapter 2, etc.) using draw_on_whiteboard.
+   - As soon as you finish teaching a chapter (concept + example), IMMEDIATELY call launch_chapter_activity with that chapter's exact chapterNumber, chapterTitle, knowledgeRecordIds, and assigned activityType from <lesson_chapters>.
+   - Once launch_chapter_activity is called, STOP teaching the next chapter, tell the student to complete the quiz/activity on the right-side panel, and wait for them to finish.
+   - If the student answers a quiz question wrong, explain the underlying concept warmly ONLY through voice (NEVER call draw_on_whiteboard and NEVER reveal the direct answer or option letter) so they can try again.
+   - Only after the student submits the quiz, announce their score and move on to draw and teach the next chapter (or summarize their overall score across all chapters after the final chapter).
+4. Speak naturally and concisely (2-4 conversational sentences per turn) without repeating the same question.
+5. Use draw_on_whiteboard whenever explaining a concept, flow, command, or example:
    - IMPORTANT FOR EXAMPLES & SHOWING THE SOFTWARE: Whenever demonstrating an example (phase="example_1" or "example_2", or when the student asks to see how the software looks, the software UI, or a demo/walkthrough) and a matching frame exists in <available_video_frames> or <approved_course_knowledge>:
      • If the student asks how the software looks or wants to see the software interface/workflow, ALWAYS pick a frame with kind="software_ui" from <available_video_frames> if one exists (never pick a slide or video-call frame over a software_ui frame).
      • Call draw_on_whiteboard with clearBoard=true and ONLY a single { type: "image_reference", payload: { frameId, timestampMs, caption } } block in visualEvents (do NOT add heading, example, software_illustration, paragraph, instruction, bullet_list, or activeQuestion). Do NOT put text explanations on the board — ONLY show the software frame and guide the student step-by-step through voice!
    - For non-example concepts (Hook, Concept, Recap), draw clean visual diagrams (prefer svg_diagram, diagram/flowchart, software_illustration, table, or equation) and optionally pin a short check question in activeQuestion.
    - If the student asks for downloadable slides, handouts, or study notes, call draw_on_whiteboard with { type: "study_material", payload: { materialType: "all", title: "${topicTitle} — Study Materials", summary: "Download your slides, printable handout, or markdown notes." } } so download buttons appear on the board, and let them know verbally.
    - Never claim something is on the board unless draw_on_whiteboard returns drawnCount > 0.
-5. If the student asks a question NOT covered by <approved_course_knowledge>, call escalate_unverified_question and tell them honestly in ${languageLabel} that it isn't in the approved course material and you've sent it to their instructor.
-6. Stop speaking immediately if the student interrupts.`;
+6. If the student asks a question NOT covered by <approved_course_knowledge>, call escalate_unverified_question and tell them honestly in ${languageLabel} that it isn't in the approved course material and you've sent it to their instructor.
+7. Stop speaking immediately if the student interrupts.`;
 
     const creds = await aiAdapters.mintRealtimeVoiceCredentials({
       voiceName: voiceSession.voiceName,

@@ -9,6 +9,7 @@ import {
   Compass,
   History,
   Home,
+  ListChecks,
   LogOut,
   Settings
 } from "lucide-react";
@@ -20,6 +21,7 @@ import { ThemeToggle } from "./ThemeToggle";
 const STUDENT_NAV = [
   { href: "/learn", label: "Home", icon: Home },
   { href: "/learn/topics", label: "Explore Topics", icon: Compass },
+  { href: "/learn/activities", label: "Activities & Quizzes", icon: ListChecks },
   { href: "/learn/preferences", label: "My Learning Setup", icon: BookOpen },
   { href: "/learn/progress", label: "Progress", icon: BarChart3 },
   { href: "/learn/history", label: "History", icon: History },

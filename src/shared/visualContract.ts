@@ -20,6 +20,7 @@ export const VisualEventTypeEnum = z.enum([
   "practice_question",
   "recap",
   "study_material",
+  "chapter_activity",
   "clear_board",
   "remove_block"
 ]);
@@ -146,6 +147,13 @@ export const VisualEventPayloadMap = {
     sessionId: z.string().optional(),
     topicId: z.string().optional()
   }),
+  chapter_activity: z.object({
+    blockId: z.string().optional(),
+    chapterNumber: z.number().int().positive().default(1),
+    chapterTitle: z.string(),
+    activityType: z.enum(["mcq_quiz", "scenario_check", "step_order", "diagnostic_mcq"]).default("mcq_quiz"),
+    knowledgeRecordIds: z.array(z.string()).default([])
+  }),
   clear_board: z.object({
     reason: z.string().optional()
   }),
@@ -175,6 +183,7 @@ export const VisualEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("practice_question"), payload: VisualEventPayloadMap.practice_question }),
   z.object({ type: z.literal("recap"), payload: VisualEventPayloadMap.recap }),
   z.object({ type: z.literal("study_material"), payload: VisualEventPayloadMap.study_material }),
+  z.object({ type: z.literal("chapter_activity"), payload: VisualEventPayloadMap.chapter_activity }),
   z.object({ type: z.literal("clear_board"), payload: VisualEventPayloadMap.clear_board }),
   z.object({ type: z.literal("remove_block"), payload: VisualEventPayloadMap.remove_block })
 ]);

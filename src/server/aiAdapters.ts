@@ -172,6 +172,16 @@ function normalizeVisualEvent(raw: unknown): VisualEventInput | null {
     if (!p.title) p.title = "Downloadable Study Materials";
     const mt = String(p.materialType ?? p.format ?? "all").toLowerCase();
     p.materialType = ["slides", "handout", "notes", "all"].includes(mt) ? mt : "all";
+  } else if (type === "chapter_activity") {
+    if (!p.chapterTitle) p.chapterTitle = p.title ?? "Chapter Activity";
+    if (p.chapterNumber !== undefined) {
+      p.chapterNumber = Math.max(1, Math.round(Number(p.chapterNumber) || 1));
+    }
+    const at = String(p.activityType ?? "mcq_quiz").toLowerCase();
+    p.activityType = ["mcq_quiz", "scenario_check", "step_order", "diagnostic_mcq"].includes(at)
+      ? at
+      : "mcq_quiz";
+    if (!Array.isArray(p.knowledgeRecordIds)) p.knowledgeRecordIds = [];
   }
 
   const parsed = VisualEventSchema.safeParse({ type, payload: p });
@@ -757,6 +767,7 @@ STRICT GROUNDING RULES:
    - Otherwise, prefer visual blocks: "svg_diagram" (crisp custom inline SVG with viewBox="0 0 640 300", shapes, labels, arrows, color fills — great for architectures, request flows, memory/component trees, or concept sketches), "diagram" or "flowchart" (3-5 short-labeled nodes + edges), "software_illustration" (for software tools, UI, components, parameters, menu paths, or code workflows, with isSyntheticIllustration=true), "table", "equation", "example" (with beforeState/afterState when helpful), and short "instruction" steps — rather than long text paragraphs.
    - Emit "image_reference" ONLY if approvedFrame.id is supplied.
    - If the student asks for downloadable slides, handouts, or study notes, include { "type": "study_material", "payload": { "materialType": "slides"|"handout"|"notes"|"all", "title": "...", "summary": "..." } } in visualEvents.
+   - When you finish teaching a chapter and want to quiz the student before advancing to the next chapter, include { "type": "chapter_activity", "payload": { "chapterNumber": 1, "chapterTitle": "...", "activityType": "mcq_quiz"|"scenario_check"|"step_order"|"diagnostic_mcq", "knowledgeRecordIds": ["..."] } } and ask them to complete the quiz on the right-side panel.
 7. If <approved_knowledge> does NOT cover the question, set abstained=true, abstentionReason="insufficient_approved_evidence", keep speech transparent ("I don't have a verified explanation for that in this course material. I can send your question to your instructor."), and cite no fake sources.
 
 Return ONLY valid JSON matching:
@@ -965,6 +976,37 @@ Student input: ${input.studentInput}`;
               },
               {
                 type: "function",
+                name: "launch_chapter_activity",
+                description:
+                  "Opens an interactive quiz/activity for the chapter you just finished teaching on the right-side panel. Call this right after completing each chapter BEFORE moving to the next chapter, then STOP teaching and ask the student to answer the quiz on the right. Rotate activityType across chapters so each chapter has a distinct style.",
+                parameters: {
+                  type: "object",
+                  properties: {
+                    chapterNumber: {
+                      type: "integer",
+                      minimum: 1,
+                      description: "1-based chapter index just taught (e.g. 1, 2, 3, 4)."
+                    },
+                    chapterTitle: {
+                      type: "string",
+                      description: "Title of the chapter just taught."
+                    },
+                    knowledgeRecordIds: {
+                      type: "array",
+                      items: { type: "string" },
+                      description: "Approved knowledgeId UUIDs covered in this chapter."
+                    },
+                    activityType: {
+                      type: "string",
+                      enum: ["mcq_quiz", "scenario_check", "step_order", "diagnostic_mcq"],
+                      description: "Distinct quiz/activity type for this chapter."
+                    }
+                  },
+                  required: ["chapterNumber", "chapterTitle", "activityType"]
+                }
+              },
+              {
+                type: "function",
                 name: "escalate_unverified_question",
                 description:
                   "Call ONLY when the student asks a factual/technical question that is NOT covered in <approved_course_knowledge>.",
@@ -1021,5 +1063,174 @@ Student input: ${input.studentInput}`;
       model: json.session?.model || json.model || requestedModel,
       voice: json.session?.audio?.output?.voice || json.voice || input.voiceName
     };
+  },
+
+  async generateChapterActivityQuestions(input: {
+    topicTitle: string;
+    chapterNumber: number;
+    chapterTitle: string;
+    activityType: "mcq_quiz" | "scenario_check" | "step_order" | "diagnostic_mcq";
+    language: string;
+    chapterRecords: Array<{
+      id: string;
+      title: string;
+      knowledgeType: string;
+      explanation: string;
+      content: string;
+      softwareName: string | null;
+      toolName: string | null;
+      parameterValues: unknown;
+      warnings: unknown;
+      steps: Array<{ stepNumber: number; instruction: string }>;
+    }>;
+  }): Promise<
+    Array<{
+      knowledgeRecordId: string | null;
+      objectiveLabel: string;
+      questionType: "mcq" | "step_order" | "short_answer";
+      prompt: string;
+      options: string[];
+      expectedAnswer: string;
+      hint: string;
+    }>
+  > {
+    const languageLabel = formatLanguageLabel(input.language);
+    const languageLock = buildLanguageLockDirective(input.language);
+
+    const styleGuidance =
+      input.activityType === "scenario_check"
+        ? "Create 3 practical scenario-based MCQs ('What should you do when...' / 'Why would you choose...') grounded in the chapter."
+        : input.activityType === "step_order"
+          ? "Create 1 workflow step-ordering question (questionType='step_order' with 3-5 ordered steps in orderedSteps if steps exist, or sequential process steps from the chapter) PLUS 2 application MCQs."
+          : input.activityType === "diagnostic_mcq"
+            ? "Create 3 troubleshooting / best-practice / true-or-false style MCQs (for true/false use options ['True', 'False'] or 4 clear diagnostic options)."
+            : "Create 3 conceptual multiple-choice questions (4 concise distinct options each) testing core understanding of this chapter.";
+
+    const systemPrompt = `You are Lighthouse Tutor's assessment designer creating an interactive quiz for Chapter ${input.chapterNumber}: "${input.chapterTitle}" of "${input.topicTitle}".
+${languageLock}
+STRICT RULES:
+1. Base EVERY question, option, and answer ONLY on <chapter_knowledge>. Never invent unseen facts.
+2. ${styleGuidance}
+3. For every MCQ: provide 4 distinct plausible options (or ['True', 'False'] for true/false), set "expectedAnswer" to the EXACT string of the correct option, and write a helpful conceptual "hint" that NEVER reveals or quotes the direct answer.
+4. For step_order: provide "orderedSteps" (array of 3-5 concise step strings in the exact correct order) and a conceptual "hint" without giving away the order.
+5. Write all prompts, options, and hints strictly in ${languageLabel}.
+Return ONLY valid JSON:
+{
+  "questions": [
+    {
+      "knowledgeRecordId": "uuid-or-null",
+      "objectiveLabel": "short concept title",
+      "questionType": "mcq",
+      "prompt": "...",
+      "options": ["Option A", "Option B", "Option C", "Option D"],
+      "expectedAnswer": "Exact matching option text",
+      "hint": "Conceptual hint without giving away the answer"
+    }
+  ]
+}`;
+
+    const userPrompt = `<chapter_knowledge>
+${JSON.stringify(input.chapterRecords)}
+</chapter_knowledge>`;
+
+    let rawJson = "";
+    const openai = getOpenAI();
+    if (openai) {
+      const resp = await openai.chat.completions
+        .create({
+          model: env.ai.openaiClassifierModel,
+          response_format: { type: "json_object" },
+          max_tokens: 1800,
+          temperature: 0.3,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt }
+          ]
+        })
+        .catch(() => null);
+      rawJson = resp?.choices[0]?.message?.content ?? "";
+    }
+
+    if (!rawJson) {
+      const anthropic = getAnthropic();
+      if (anthropic) {
+        const resp = await anthropic.messages
+          .create({
+            model: env.ai.anthropicTutorModel,
+            max_tokens: 1800,
+            system: systemPrompt,
+            messages: [{ role: "user", content: userPrompt }]
+          })
+          .catch(() => null);
+        if (resp) {
+          rawJson = extractAnthropicText(resp.content as Array<{ type: string; text?: string }>);
+        }
+      }
+    }
+
+    if (!rawJson) return [];
+
+    try {
+      const parsed = parseAiJsonObject<{ questions?: Array<Record<string, unknown>> }>(rawJson);
+      const validIds = new Set(input.chapterRecords.map((r) => r.id));
+      const out: Array<{
+        knowledgeRecordId: string | null;
+        objectiveLabel: string;
+        questionType: "mcq" | "step_order" | "short_answer";
+        prompt: string;
+        options: string[];
+        expectedAnswer: string;
+        hint: string;
+      }> = [];
+
+      for (const rawQ of parsed.questions ?? []) {
+        const qTypeRaw = String(rawQ.questionType ?? "mcq").toLowerCase();
+        const prompt = String(rawQ.prompt ?? "").trim();
+        if (!prompt) continue;
+        const krIdRaw = typeof rawQ.knowledgeRecordId === "string" ? rawQ.knowledgeRecordId : null;
+        const krId = krIdRaw && validIds.has(krIdRaw) ? krIdRaw : input.chapterRecords[0]?.id ?? null;
+        const objectiveLabel = String(rawQ.objectiveLabel ?? input.chapterTitle);
+        const hint = String(rawQ.hint ?? "Review how this concept fits into the chapter workflow.");
+
+        if (qTypeRaw === "step_order" && Array.isArray(rawQ.orderedSteps) && rawQ.orderedSteps.length >= 2) {
+          const ordered = rawQ.orderedSteps.map((s) => String(s).trim()).filter(Boolean).slice(0, 5);
+          if (ordered.length >= 2) {
+            const shuffled = [...ordered];
+            if (shuffled.length >= 2) {
+              [shuffled[0], shuffled[shuffled.length - 1]] = [shuffled[shuffled.length - 1], shuffled[0]];
+            }
+            out.push({
+              knowledgeRecordId: krId,
+              objectiveLabel,
+              questionType: "step_order",
+              prompt,
+              options: shuffled,
+              expectedAnswer: ordered.join(" || "),
+              hint
+            });
+            continue;
+          }
+        }
+
+        const options = Array.isArray(rawQ.options)
+          ? rawQ.options.map((o) => String(o).trim()).filter(Boolean)
+          : [];
+        const expected = String(rawQ.expectedAnswer ?? "").trim();
+        if (options.length >= 2 && expected && options.includes(expected)) {
+          out.push({
+            knowledgeRecordId: krId,
+            objectiveLabel,
+            questionType: "mcq",
+            prompt,
+            options,
+            expectedAnswer: expected,
+            hint
+          });
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
   }
 };

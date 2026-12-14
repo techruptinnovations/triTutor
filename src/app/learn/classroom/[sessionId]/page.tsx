@@ -5,6 +5,8 @@ import { useParams, useRouter } from "next/navigation";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { jsonrepair } from "jsonrepair";
 import {
+  ArrowDown,
+  ArrowUp,
   Camera,
   CheckCircle2,
   ChevronDown,
@@ -13,6 +15,7 @@ import {
   FileText,
   HelpCircle,
   History,
+  ListChecks,
   Maximize2,
   MessageSquare,
   Mic,
@@ -131,12 +134,28 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
 
-  // Practice Quiz State
+  // Practice & Chapter Activity State
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityToast, setActivityToast] = useState<string | null>(null);
+  const [stepDrafts, setStepDrafts] = useState<Record<string, string[]>>({});
   const [quizState, setQuizState] = useState<{
     attemptId: string;
-    questions: Array<{ id: string; prompt: string; questionType: string; options: string[] }>;
+    title: string;
+    chapterNumber: number;
+    totalChapters: number;
+    chapterTitle: string;
+    activityType: string;
+    nextChapter: { chapterNumber: number; chapterTitle: string; activityType: string } | null;
+    questions: Array<{
+      id: string;
+      prompt: string;
+      questionType: string;
+      options: string[];
+      hint?: string | null;
+    }>;
     responses: Record<string, string>;
-    feedback: Record<string, string>;
+    feedback: Record<string, { text: string; isCorrect: boolean; hint?: string | null }>;
     submittedScore?: number | null;
     passed?: boolean | null;
   } | null>(null);
@@ -510,6 +529,17 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
       });
       setHistoryCutoffSeq(null);
       applyEventsToBoard(res.visualEvents);
+      const activityEvt = res.visualEvents.find((e) => e.eventType === "chapter_activity");
+      if (activityEvt) {
+        void startChapterActivity(
+          activityEvt.payload as {
+            chapterNumber?: number;
+            chapterTitle?: string;
+            knowledgeRecordIds?: string[];
+            activityType?: "mcq_quiz" | "scenario_check" | "step_order" | "diagnostic_mcq";
+          }
+        );
+      }
 
       const refreshed = await apiFetch<{ session: SessionDetail }>(`/api/tutor/sessions/${sessionId}`);
       setSession(refreshed.session);
@@ -798,6 +828,10 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                   visualEvents?: unknown[];
                   studentQuestion?: string;
                   studentQuery?: string;
+                  chapterNumber?: number;
+                  chapterTitle?: string;
+                  knowledgeRecordIds?: string[];
+                  activityType?: "mcq_quiz" | "scenario_check" | "step_order" | "diagnostic_mcq";
                 };
 
                 if (toolName === "draw_on_whiteboard") {
@@ -851,6 +885,37 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                   safeSendResponseCreate(dc, {
                     tool_choice: hasFailure ? "auto" : "none"
                   });
+                } else if (toolName === "launch_chapter_activity") {
+                  const loaded = await startChapterActivity({
+                    chapterNumber: args.chapterNumber,
+                    chapterTitle: args.chapterTitle,
+                    knowledgeRecordIds: args.knowledgeRecordIds,
+                    activityType: args.activityType
+                  });
+                  dc.send(
+                    JSON.stringify({
+                      type: "conversation.item.create",
+                      item: {
+                        type: "function_call_output",
+                        call_id: callId,
+                        output: JSON.stringify(
+                          loaded
+                            ? {
+                                ok: true,
+                                openedOnRightPanel: true,
+                                chapterNumber: loaded.chapterNumber,
+                                activityType: loaded.activityType,
+                                questionCount: loaded.questions.length
+                              }
+                            : { ok: false, error: "Unable to open chapter activity." }
+                        )
+                      }
+                    })
+                  );
+                  safeSendResponseCreate(dc, {
+                    tool_choice: "none",
+                    instructions: `${buildLanguageLockDirective(session?.language)} You just opened the interactive ${loaded?.activityType ?? "quiz"} activity for Chapter ${loaded?.chapterNumber ?? args.chapterNumber ?? 1} ('${loaded?.chapterTitle ?? args.chapterTitle ?? ""}') on the right-side panel. Briefly tell the student in 1-2 sentences to answer the quiz on the right before moving on, and STOP teaching until they submit.`
+                  });
                 } else if (toolName === "escalate_unverified_question") {
                   const q = args.studentQuestion || lastSpokenStudentTranscriptRef.current || "";
                   if (q) {
@@ -886,6 +951,17 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                     }
                   );
                   applyEventsToBoard(turn.visualEvents);
+            const activityEvt = turn.visualEvents.find((e) => e.eventType === "chapter_activity");
+            if (activityEvt) {
+              void startChapterActivity(
+                activityEvt.payload as {
+                  chapterNumber?: number;
+                  chapterTitle?: string;
+                  knowledgeRecordIds?: string[];
+                  activityType?: "mcq_quiz" | "scenario_check" | "step_order" | "diagnostic_mcq";
+                }
+              );
+            }
                   dc.send(
                     JSON.stringify({
                       type: "conversation.item.create",
@@ -979,6 +1055,17 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
               body: JSON.stringify({ audioBase64: base64, mimeType })
             });
             applyEventsToBoard(turn.visualEvents);
+            const activityEvt = turn.visualEvents.find((e) => e.eventType === "chapter_activity");
+            if (activityEvt) {
+              void startChapterActivity(
+                activityEvt.payload as {
+                  chapterNumber?: number;
+                  chapterTitle?: string;
+                  knowledgeRecordIds?: string[];
+                  activityType?: "mcq_quiz" | "scenario_check" | "step_order" | "diagnostic_mcq";
+                }
+              );
+            }
             const refreshed = await apiFetch<{ session: SessionDetail }>(`/api/tutor/sessions/${sessionId}`);
             setSession(refreshed.session);
 
@@ -1085,49 +1172,185 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
     setHasInk(false);
   };
 
-  const startPracticeQuiz = async () => {
-    if (!session?.lesson?.id) return;
+  const startChapterActivity = async (params?: {
+    chapterNumber?: number;
+    chapterTitle?: string;
+    knowledgeRecordIds?: string[];
+    activityType?: "mcq_quiz" | "scenario_check" | "step_order" | "diagnostic_mcq";
+  }) => {
+    setActivityLoading(true);
+    setTranscriptOpen(false);
+    setActivityOpen(true);
     try {
       const res = await apiFetch<{
         attempt: { id: string };
-        assessment: { questions: Array<{ id: string; prompt: string; questionType: string; options: string[] }> };
-      }>("/api/assessments/start", {
+        chapterNumber: number;
+        totalChapters: number;
+        chapterTitle: string;
+        activityType: string;
+        nextChapter: { chapterNumber: number; chapterTitle: string; activityType: string } | null;
+        assessment: {
+          title: string;
+          questions: Array<{
+            id: string;
+            prompt: string;
+            questionType: string;
+            options: string[];
+            hint?: string | null;
+          }>;
+        };
+      }>(`/api/tutor/sessions/${sessionId}/activity/chapter`, {
         method: "POST",
-        body: JSON.stringify({ lessonId: session.lesson.id, sessionId: session.id })
+        body: JSON.stringify(params ?? {})
       });
-      setQuizState({
+      const drafts: Record<string, string[]> = {};
+      for (const q of res.assessment.questions) {
+        if (q.questionType === "step_order" && Array.isArray(q.options)) {
+          drafts[q.id] = [...q.options];
+        }
+      }
+      setStepDrafts(drafts);
+      const nextState = {
         attemptId: res.attempt.id,
+        title: res.assessment.title,
+        chapterNumber: res.chapterNumber,
+        totalChapters: res.totalChapters,
+        chapterTitle: res.chapterTitle,
+        activityType: res.activityType,
+        nextChapter: res.nextChapter,
         questions: res.assessment.questions,
         responses: {},
         feedback: {}
-      });
+      };
+      setQuizState(nextState);
+      return nextState;
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Unable to load practice exercise");
+      setErrorMsg(err instanceof Error ? err.message : "Unable to load chapter activity");
+      return null;
+    } finally {
+      setActivityLoading(false);
     }
   };
 
-  const submitQuizAnswer = async (questionId: string) => {
+  const startPracticeQuiz = () => startChapterActivity();
+
+  const moveStepDraft = (questionId: string, index: number, delta: -1 | 1) => {
+    setStepDrafts((prev) => {
+      const list = [...(prev[questionId] ?? [])];
+      const nextIdx = index + delta;
+      if (nextIdx < 0 || nextIdx >= list.length) return prev;
+      [list[index], list[nextIdx]] = [list[nextIdx], list[index]];
+      return { ...prev, [questionId]: list };
+    });
+  };
+
+  const submitQuizAnswer = async (questionId: string, explicitResponse?: string) => {
     if (!quizState) return;
-    const response = quizState.responses[questionId];
+    const response = explicitResponse ?? quizState.responses[questionId];
     if (!response?.trim()) return;
-    const res = await apiFetch<{ feedback: string }>(`/api/assessments/${quizState.attemptId}/answer`, {
+    const question = quizState.questions.find((q) => q.id === questionId);
+
+    const res = await apiFetch<{
+      answer: { isCorrect: boolean };
+      feedback: string;
+      hint?: string | null;
+      conceptContext?: { title: string; explanation: string };
+    }>(`/api/assessments/${quizState.attemptId}/answer`, {
       method: "POST",
       body: JSON.stringify({ questionId, response })
     });
+
     setQuizState((prev) =>
-      prev ? { ...prev, feedback: { ...prev.feedback, [questionId]: res.feedback } } : null
+      prev
+        ? {
+            ...prev,
+            responses: { ...prev.responses, [questionId]: response },
+            feedback: {
+              ...prev.feedback,
+              [questionId]: {
+                text: res.feedback,
+                isCorrect: res.answer.isCorrect,
+                hint: res.hint
+              }
+            }
+          }
+        : null
     );
+
+    // On wrong answer: tutor explains the underlying concept ONLY via voice (no whiteboard draw, no direct answer) so student can retry
+    if (!res.answer.isCorrect) {
+      const langLock = buildLanguageLockDirective(session?.language);
+      const conceptInfo = `${res.conceptContext?.title ?? ""}: ${res.conceptContext?.explanation ?? res.hint ?? ""}`.trim();
+      if (dcRef.current && dcRef.current.readyState === "open") {
+        safeSendResponseCreate(dcRef.current, {
+          tool_choice: "none",
+          instructions: `${langLock} The student answered "${response}" for the quiz question "${question?.prompt ?? ""}", which is incorrect. Explain the underlying concept (${conceptInfo}) warmly and clearly ONLY through voice so they understand why and can retry. CRITICAL: Do NOT call draw_on_whiteboard, do NOT tell them the exact option letter or direct answer—just explain the concept and invite them to try again.`
+        });
+      } else if (session?.mode !== "text" && conceptInfo) {
+        speakBrowserFallback(
+          `Not quite right yet. Think about this concept: ${res.conceptContext?.explanation || res.hint || res.feedback}. Try selecting another answer!`
+        );
+      }
+    }
   };
 
   const finalizeQuiz = async () => {
     if (!quizState) return;
-    const res = await apiFetch<{ attempt: { score: number; passed: boolean } }>(
-      `/api/assessments/${quizState.attemptId}/submit`,
-      { method: "POST" }
-    );
-    setQuizState((prev) =>
-      prev ? { ...prev, submittedScore: res.attempt.score, passed: res.attempt.passed } : null
-    );
+    const currentQuiz = quizState;
+    const res = await apiFetch<{
+      attempt: { score: number; passed: boolean };
+      correctCount: number;
+      totalQuestions: number;
+      sessionSummary?: {
+        completedQuizzes: number;
+        totalChapters: number;
+        averageScore: number;
+        allChaptersCompleted: boolean;
+        chapterScores: Array<{ title: string; score: number; passed: boolean }>;
+      } | null;
+    }>(`/api/assessments/${currentQuiz.attemptId}/submit`, { method: "POST" });
+
+    const score = res.attempt.score;
+    const correctCount = res.correctCount ?? 0;
+    const totalQ = res.totalQuestions ?? currentQuiz.questions.length;
+
+    // Close right-side Activity & Transcript drawers so the whiteboard returns full-width / fullscreen
+    setActivityOpen(false);
+    setTranscriptOpen(false);
+    setQuizState(null);
+
+    const summaryText = res.sessionSummary?.allChaptersCompleted
+      ? `Topic Complete! Chapter ${currentQuiz.chapterNumber} Score: ${score}% (${correctCount}/${totalQ}) · Overall Average: ${res.sessionSummary.averageScore}%`
+      : `Chapter ${currentQuiz.chapterNumber} Quiz Score: ${score}% (${correctCount}/${totalQ}) — Continuing to next chapter...`;
+    setActivityToast(summaryText);
+    setTimeout(() => setActivityToast(null), 7000);
+
+    const langLock = buildLanguageLockDirective(session?.language);
+    if (dcRef.current && dcRef.current.readyState === "open") {
+      if (currentQuiz.nextChapter && !res.sessionSummary?.allChaptersCompleted) {
+        safeSendResponseCreate(dcRef.current, {
+          tool_choice: "auto",
+          instructions: `${langLock} The student just submitted Chapter ${currentQuiz.chapterNumber} ('${currentQuiz.chapterTitle}') quiz and scored ${score}% (${correctCount} out of ${totalQ} correct). First warmly announce their score (${score}%), then IMMEDIATELY transition to teaching Chapter ${currentQuiz.nextChapter.chapterNumber}: '${currentQuiz.nextChapter.chapterTitle}' by calling draw_on_whiteboard (clearBoard=true) and explaining it clearly.`
+        });
+      } else {
+        const breakdown = (res.sessionSummary?.chapterScores ?? [])
+          .map((c) => `${c.title}: ${c.score}%`)
+          .join(", ");
+        safeSendResponseCreate(dcRef.current, {
+          tool_choice: "auto",
+          instructions: `${langLock} The student just submitted the final Chapter ${currentQuiz.chapterNumber} quiz with ${score}% (${correctCount}/${totalQ}) and completed all ${res.sessionSummary?.totalChapters ?? currentQuiz.totalChapters} chapters! Their overall topic average score is ${res.sessionSummary?.averageScore ?? score}% (${breakdown}). Warmly announce their final quiz score, overall topic average, strengths, and key takeaways, and draw a celebratory final Recap on the whiteboard via draw_on_whiteboard.`
+        });
+      }
+    } else if (!res.sessionSummary?.allChaptersCompleted && currentQuiz.nextChapter) {
+      void sendTextTurn(
+        `I submitted Chapter ${currentQuiz.chapterNumber} quiz (${score}%). Please tell me my score and teach Chapter ${currentQuiz.nextChapter.chapterNumber}: ${currentQuiz.nextChapter.chapterTitle}.`,
+        "next"
+      );
+    } else {
+      void sendTextTurn(
+        `I finished the final chapter quiz with ${score}% (overall average ${res.sessionSummary?.averageScore ?? score}%). Please share my final score and topic summary!`
+      );
+    }
   };
 
   const visibleBlocks = useMemo(() => {
@@ -1249,7 +1472,13 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
             type="button"
-            onClick={() => setTranscriptOpen((p) => !p)}
+            onClick={() => {
+              setTranscriptOpen((p) => {
+                const next = !p;
+                if (next) setActivityOpen(false);
+                return next;
+              });
+            }}
             className={`relative inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 font-semibold transition ${
               transcriptOpen
                 ? "border-blue-500 bg-blue-50 text-blue-700"
@@ -1266,6 +1495,28 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
           <span className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono font-semibold text-slate-700">
             {mins}:{secs} / 30:00
           </span>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (activityOpen) {
+                setActivityOpen(false);
+              } else if (quizState) {
+                setTranscriptOpen(false);
+                setActivityOpen(true);
+              } else {
+                void startChapterActivity();
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-semibold transition ${
+              activityOpen
+                ? "border-indigo-500 bg-indigo-600 text-white"
+                : "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+            }`}
+            title="Launch interactive chapter quiz and activities"
+          >
+            <ListChecks size={14} /> Activity
+          </button>
 
           <div className="relative">
             <button
@@ -1664,6 +1915,18 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
 
           {/* Main Whiteboard Blocks */}
           <div className="relative rounded-3xl border border-slate-200/90 bg-white/95 p-6 shadow-sm">
+            {activityToast ? (
+              <div className="mb-4 flex items-center justify-between gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-900 shadow-sm">
+                <span>{activityToast}</span>
+                <button
+                  type="button"
+                  onClick={() => setActivityToast(null)}
+                  className="text-emerald-700 hover:text-emerald-950"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ) : null}
             <WhiteboardRenderer
               blocks={visibleBlocks}
               highlightedTarget={highlightedTarget}
@@ -1687,63 +1950,202 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             />
           </div>
 
-          {/* Interactive Practice Quiz Panel */}
-          {quizState ? (
-            <div className="mt-6 rounded-2xl border border-blue-200 bg-white p-5 shadow-sm">
-              <div className="mb-3 flex items-center justify-between">
-                <h3 className="text-sm font-extrabold text-slate-900">Guided Practice Check</h3>
-                <div className="flex items-center gap-2">
-                  {quizState.submittedScore !== undefined && quizState.submittedScore !== null ? (
-                    <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-700">
-                      Score: {quizState.submittedScore}% ({quizState.passed ? "Passed" : "Needs Review"})
-                    </span>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => setQuizState(null)}
-                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
-                  >
-                    <X size={15} />
-                  </button>
-                </div>
-              </div>
-              <div className="space-y-4">
-                {quizState.questions.map((q) => (
-                  <div key={q.id} className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 text-xs">
-                    <div className="font-bold text-slate-900">{q.prompt}</div>
-                    <div className="mt-2 flex gap-2">
-                      <input
-                        value={quizState.responses[q.id] ?? ""}
-                        onChange={(e) =>
-                          setQuizState((p) =>
-                            p ? { ...p, responses: { ...p.responses, [q.id]: e.target.value } } : null
-                          )
-                        }
-                        placeholder="Type your answer..."
-                        className="fw-input"
-                      />
-                      <button type="button" onClick={() => void submitQuizAnswer(q.id)} className="fw-btn-secondary px-3">
-                        Check
-                      </button>
-                    </div>
-                    {quizState.feedback[q.id] ? (
-                      <div className="mt-2 text-blue-700">{quizState.feedback[q.id]}</div>
-                    ) : null}
-                  </div>
-                ))}
-                <button type="button" onClick={() => void finalizeQuiz()} className="fw-btn-primary text-xs">
-                  <CheckCircle2 size={14} /> Submit Practice Assessment
-                </button>
-              </div>
-            </div>
-          ) : null}
-
           <div ref={boardBottomRef} />
         </div>
         </div>
 
+        {/* DOCKED RIGHT CHAPTER ACTIVITY & QUIZ DRAWER */}
+        {activityOpen ? (
+          <aside className="fw-no-print flex w-[420px] max-w-full shrink-0 flex-col border-l border-slate-200 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-indigo-700">
+                  <ListChecks size={14} />
+                  {quizState
+                    ? `Chapter ${quizState.chapterNumber} of ${quizState.totalChapters} Activity`
+                    : "Chapter Activity"}
+                </div>
+                {quizState ? (
+                  <div className="mt-0.5 text-xs font-semibold text-slate-700">
+                    {quizState.chapterTitle} ·{" "}
+                    <span className="capitalize text-indigo-600">
+                      {quizState.activityType.replace(/_/g, " ")}
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                onClick={() => setActivityOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                title="Close and expand whiteboard"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-4 pb-28 text-xs">
+              {activityLoading || !quizState ? (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center text-slate-500">
+                  {activityLoading ? "Generating chapter activity..." : "Preparing questions..."}
+                </div>
+              ) : (
+                <>
+                  {quizState.questions.map((q, idx) => {
+                    const fb = quizState.feedback[q.id];
+                    const draftSteps = stepDrafts[q.id] ?? q.options ?? [];
+                    return (
+                      <div
+                        key={q.id}
+                        className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4"
+                      >
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600">
+                            Question {idx + 1} ·{" "}
+                            {q.questionType === "step_order"
+                              ? "Order Steps"
+                              : q.questionType === "mcq"
+                                ? "Multiple Choice"
+                                : "Short Answer"}
+                          </span>
+                          {fb ? (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                fb.isCorrect
+                                  ? "bg-emerald-100 text-emerald-700"
+                                  : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {fb.isCorrect ? "Correct" : "Try Again"}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="text-sm font-bold text-slate-900">{q.prompt}</div>
+
+                        {q.questionType === "mcq" && Array.isArray(q.options) && q.options.length > 0 ? (
+                          <div className="mt-2.5 space-y-1.5">
+                            {q.options.map((opt, optIdx) => {
+                              const selected = quizState.responses[q.id] === opt;
+                              return (
+                                <button
+                                  key={optIdx}
+                                  type="button"
+                                  onClick={() => void submitQuizAnswer(q.id, opt)}
+                                  className={`flex w-full items-start gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                                    selected
+                                      ? fb?.isCorrect
+                                        ? "border-emerald-500 bg-emerald-50 font-semibold text-emerald-950"
+                                        : "border-amber-500 bg-amber-50 font-semibold text-amber-950"
+                                      : "border-slate-200 bg-white text-slate-800 hover:border-blue-300"
+                                  }`}
+                                >
+                                  <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-current text-[10px] font-bold">
+                                    {String.fromCharCode(65 + optIdx)}
+                                  </span>
+                                  <span>{opt}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : q.questionType === "step_order" ? (
+                          <div className="mt-2.5 space-y-2">
+                            {draftSteps.map((stepText, sIdx) => (
+                              <div
+                                key={`${stepText}-${sIdx}`}
+                                className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2"
+                              >
+                                <div className="flex items-center gap-2">
+                                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10px] font-bold text-white">
+                                    {sIdx + 1}
+                                  </span>
+                                  <span className="text-slate-800">{stepText}</span>
+                                </div>
+                                <div className="flex shrink-0 gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={sIdx === 0}
+                                    onClick={() => moveStepDraft(q.id, sIdx, -1)}
+                                    className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                                  >
+                                    <ArrowUp size={11} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={sIdx === draftSteps.length - 1}
+                                    onClick={() => moveStepDraft(q.id, sIdx, 1)}
+                                    className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                                  >
+                                    <ArrowDown size={11} />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => void submitQuizAnswer(q.id, draftSteps.join(" || "))}
+                              className="fw-btn-secondary w-full py-1.5 text-xs"
+                            >
+                              Check Step Order
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="mt-2 flex gap-2">
+                            <input
+                              value={quizState.responses[q.id] ?? ""}
+                              onChange={(e) =>
+                                setQuizState((p) =>
+                                  p ? { ...p, responses: { ...p.responses, [q.id]: e.target.value } } : null
+                                )
+                              }
+                              placeholder="Type your answer..."
+                              className="fw-input"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void submitQuizAnswer(q.id)}
+                              className="fw-btn-secondary px-3"
+                            >
+                              Check
+                            </button>
+                          </div>
+                        )}
+
+                        {fb ? (
+                          <div className="mt-2 space-y-1">
+                            <div
+                              className={`font-semibold ${
+                                fb.isCorrect ? "text-emerald-700" : "text-amber-800"
+                              }`}
+                            >
+                              {fb.text}
+                            </div>
+                            {!fb.isCorrect && fb.hint ? (
+                              <div className="flex items-center gap-1 text-[11px] text-slate-600">
+                                <HelpCircle size={12} /> Hint: {fb.hint}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={() => void finalizeQuiz()}
+                    className="fw-btn-primary w-full py-2.5 text-xs"
+                  >
+                    <CheckCircle2 size={14} /> Submit Chapter Quiz &amp; Continue
+                  </button>
+                </>
+              )}
+            </div>
+          </aside>
+        ) : null}
+
         {/* DOCKED RIGHT TRANSCRIPT DRAWER (never overlaps whiteboard) */}
-        {transcriptOpen ? (
+        {transcriptOpen && !activityOpen ? (
           <aside className="fw-no-print flex w-96 max-w-full shrink-0 flex-col border-l border-slate-200 bg-white">
             <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
               <div className="flex items-center gap-2 text-xs font-bold uppercase text-slate-600">

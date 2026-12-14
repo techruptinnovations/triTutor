@@ -3,7 +3,7 @@
 import Link from "next/link";
 import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Clock, Compass, Download, FileText, Presentation, Search, Sparkles } from "lucide-react";
+import { ArrowRight, Clock, Compass, Download, FileText, ListChecks, Presentation, Search, Sparkles } from "lucide-react";
 import { StudentShell } from "@/components/StudentShell";
 import { apiFetch } from "@/lib/apiClient";
 
@@ -174,6 +174,12 @@ export default function StudentLearnHomePage() {
                       >
                         <Download size={12} /> Notes
                       </a>
+                      <Link
+                        href={`/learn/activities?topicId=${t.id}`}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60"
+                      >
+                        <ListChecks size={12} /> Quiz &amp; Activities
+                      </Link>
                     </div>
                   </div>
                   <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">

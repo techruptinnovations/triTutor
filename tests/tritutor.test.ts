@@ -20,6 +20,8 @@ import { getPrivateStorage, verifyLocalSignature } from "@/server/storage";
 import { formatRedisError } from "@/lib/redis";
 import { buildLanguageLockDirective, formatLanguageLabel } from "@/shared/language";
 import { studyMaterialService } from "@/server/services/studyMaterial.service";
+import { buildGroundedQuizQuestions, groupTopicChapters } from "@/server/services/assessment.service";
+import { buildActivitiesFromKnowledge } from "@/server/services/activity.service";
 import {
   buildSessionFrameUrl,
   classifyFrameKind,
@@ -399,5 +401,103 @@ describe("Visual Event Contract & AI JSON Repair", () => {
     expect(slides.filename).toBe("weave-intro-slides.html");
     expect(slides.body).toContain("What You Will Learn");
     expect(slides.body).toContain("Architect Node");
+  });
+
+  it("builds grounded MCQ quizzes, flashcards, and step-order challenges from approved records", () => {
+    const records = [
+      {
+        id: "kr-1",
+        knowledgeType: "concept",
+        title: "Planning & Context",
+        explanation: "Gather references and project goals before generating assets.",
+        content: "Always plan inputs first.",
+        softwareName: "Weavy",
+        toolName: null,
+        menuPath: null,
+        keyboardShortcut: null,
+        parameterNames: [],
+        tags: ["planning"],
+        steps: [
+          { stepNumber: 1, instruction: "Collect project references" },
+          { stepNumber: 2, instruction: "Define system constraints" }
+        ]
+      },
+      {
+        id: "kr-2",
+        knowledgeType: "workflow",
+        title: "The Architect",
+        explanation: "Designs the JSON system prompt for downstream agents.",
+        content: "Outputs structured prompt JSON.",
+        softwareName: "Weavy",
+        toolName: "Architect",
+        menuPath: null,
+        keyboardShortcut: "Cmd+K",
+        parameterNames: ["model"],
+        tags: ["architect"],
+        steps: []
+      },
+      {
+        id: "kr-3",
+        knowledgeType: "best_practice",
+        title: "Validate & Iterate",
+        explanation: "Verify outputs before scaling with arrays.",
+        content: "Validate first.",
+        softwareName: "Weavy",
+        toolName: null,
+        menuPath: null,
+        keyboardShortcut: null,
+        parameterNames: [],
+        tags: ["validation"],
+        steps: []
+      }
+    ];
+
+    const questions = buildGroundedQuizQuestions(records);
+    expect(questions.length).toBe(3);
+    expect(questions[0].questionType).toBe("mcq");
+    expect(questions[0].options).toHaveLength(3);
+    expect(questions[0].options).toContain(records[0].explanation);
+
+    const { flashcards, stepChallenges } = buildActivitiesFromKnowledge("Weave Intro", records);
+    expect(flashcards).toHaveLength(3);
+    expect(flashcards[1].shortcut).toBe("Cmd+K");
+    expect(stepChallenges).toHaveLength(1);
+    expect(stepChallenges[0].correctSteps).toEqual([
+      "Collect project references",
+      "Define system constraints"
+    ]);
+    expect(stepChallenges[0].shuffledSteps).not.toEqual(stepChallenges[0].correctSteps);
+  });
+
+  it("partitions a topic into 4 distinct chapter activity styles and validates chapter_activity events", () => {
+    const records = [
+      { id: "r1", title: "Chapter 1: Foundations" },
+      { id: "r2", title: "Chapter 2: Workflow" },
+      { id: "r3", title: "Chapter 3: Steps" },
+      { id: "r4", title: "Chapter 4: Validation" },
+      { id: "r5", title: "Extra Concept" }
+    ];
+    const chapters = groupTopicChapters(records);
+    expect(chapters).toHaveLength(4);
+    expect(chapters.map((c) => c.activityType)).toEqual([
+      "mcq_quiz",
+      "scenario_check",
+      "step_order",
+      "diagnostic_mcq"
+    ]);
+    expect(chapters.flatMap((c) => c.knowledgeRecordIds)).toEqual(["r1", "r2", "r3", "r4", "r5"]);
+
+    const evts = normalizeVisualEventsList([
+      {
+        type: "chapter_activity",
+        payload: { chapterNumber: 2, title: "Workflow", activityType: "scenario_check" }
+      }
+    ]);
+    expect(evts).toHaveLength(1);
+    expect(evts[0].type).toBe("chapter_activity");
+    if (evts[0].type === "chapter_activity") {
+      expect(evts[0].payload.chapterTitle).toBe("Workflow");
+      expect(evts[0].payload.activityType).toBe("scenario_check");
+    }
   });
 });
