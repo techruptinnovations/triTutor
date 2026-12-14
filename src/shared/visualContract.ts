@@ -19,6 +19,7 @@ export const VisualEventTypeEnum = z.enum([
   "example",
   "practice_question",
   "recap",
+  "study_material",
   "clear_board",
   "remove_block"
 ]);
@@ -137,6 +138,14 @@ export const VisualEventPayloadMap = {
     title: z.string().default("Lesson Recap"),
     takeaways: z.array(z.string()).min(1)
   }),
+  study_material: z.object({
+    blockId: z.string().optional(),
+    materialType: z.enum(["slides", "handout", "notes", "all"]).default("all"),
+    title: z.string(),
+    summary: z.string().optional(),
+    sessionId: z.string().optional(),
+    topicId: z.string().optional()
+  }),
   clear_board: z.object({
     reason: z.string().optional()
   }),
@@ -165,6 +174,7 @@ export const VisualEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("example"), payload: VisualEventPayloadMap.example }),
   z.object({ type: z.literal("practice_question"), payload: VisualEventPayloadMap.practice_question }),
   z.object({ type: z.literal("recap"), payload: VisualEventPayloadMap.recap }),
+  z.object({ type: z.literal("study_material"), payload: VisualEventPayloadMap.study_material }),
   z.object({ type: z.literal("clear_board"), payload: VisualEventPayloadMap.clear_board }),
   z.object({ type: z.literal("remove_block"), payload: VisualEventPayloadMap.remove_block })
 ]);

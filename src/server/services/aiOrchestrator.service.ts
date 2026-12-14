@@ -433,9 +433,40 @@ export const aiOrchestratorService = {
             caption: evt.payload.caption || frame.visionSummary || "Video Software Frame"
           }
         });
+      } else if (evt.type === "study_material") {
+        hydratedEvents.push({
+          type: "study_material",
+          payload: {
+            ...evt.payload,
+            sessionId: session.id,
+            topicId: session.topicId
+          }
+        });
       } else {
         hydratedEvents.push(evt);
       }
+    }
+
+    const askedForMaterials = /\b(download|slide|slides|handout|handouts|notes|study\s*guide|cheat\s*sheet)\b/i.test(
+      cleanText
+    );
+    if (askedForMaterials && !hydratedEvents.some((e) => e.type === "study_material")) {
+      hydratedEvents.push({
+        type: "study_material",
+        payload: {
+          materialType: /\bslides?\b/i.test(cleanText)
+            ? "slides"
+            : /\bhandouts?\b/i.test(cleanText)
+              ? "handout"
+              : /\bnotes?\b/i.test(cleanText)
+                ? "notes"
+                : "all",
+          title: `${session.topic.title} — Study Materials`,
+          summary: "Download slides, printable handout, or markdown notes from this lesson.",
+          sessionId: session.id,
+          topicId: session.topicId
+        }
+      });
     }
 
     const isExampleTurn =

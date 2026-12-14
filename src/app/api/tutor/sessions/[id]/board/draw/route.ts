@@ -72,6 +72,15 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
             caption: evt.payload.caption || frame.visionSummary || "Video Software Frame"
           }
         });
+      } else if (evt.type === "study_material") {
+        hydrated.push({
+          type: "study_material",
+          payload: {
+            ...evt.payload,
+            sessionId: session.id,
+            topicId: session.topicId
+          }
+        });
       } else {
         hydrated.push(evt);
       }

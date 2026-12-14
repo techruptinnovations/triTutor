@@ -168,6 +168,10 @@ function normalizeVisualEvent(raw: unknown): VisualEventInput | null {
     if (!p.frameId) p.frameId = p.id ?? p.extractedFrameId;
     if (!p.caption) p.caption = p.title ?? p.visionSummary ?? "Video Software Frame";
     p.timestampMs = Math.max(0, Math.round(Number(p.timestampMs) || 0));
+  } else if (type === "study_material") {
+    if (!p.title) p.title = "Downloadable Study Materials";
+    const mt = String(p.materialType ?? p.format ?? "all").toLowerCase();
+    p.materialType = ["slides", "handout", "notes", "all"].includes(mt) ? mt : "all";
   }
 
   const parsed = VisualEventSchema.safeParse({ type, payload: p });
@@ -752,6 +756,7 @@ STRICT GROUNDING RULES:
      emit ONLY { "type": "clear_board", "payload": { "reason": "example_frame" } } and { "type": "image_reference", "payload": { "frameId": approvedFrame.id, "timestampMs": approvedFrame.timestampMs, "caption": "..." } } in visualEvents (no heading, example, software_illustration, paragraph, instruction, or bullet_list blocks), and guide the student through what is shown in the frame using speech.text.
    - Otherwise, prefer visual blocks: "svg_diagram" (crisp custom inline SVG with viewBox="0 0 640 300", shapes, labels, arrows, color fills — great for architectures, request flows, memory/component trees, or concept sketches), "diagram" or "flowchart" (3-5 short-labeled nodes + edges), "software_illustration" (for software tools, UI, components, parameters, menu paths, or code workflows, with isSyntheticIllustration=true), "table", "equation", "example" (with beforeState/afterState when helpful), and short "instruction" steps — rather than long text paragraphs.
    - Emit "image_reference" ONLY if approvedFrame.id is supplied.
+   - If the student asks for downloadable slides, handouts, or study notes, include { "type": "study_material", "payload": { "materialType": "slides"|"handout"|"notes"|"all", "title": "...", "summary": "..." } } in visualEvents.
 7. If <approved_knowledge> does NOT cover the question, set abstained=true, abstentionReason="insufficient_approved_evidence", keep speech transparent ("I don't have a verified explanation for that in this course material. I can send your question to your instructor."), and cite no fake sources.
 
 Return ONLY valid JSON matching:
@@ -908,7 +913,7 @@ Student input: ${input.studentInput}`;
                 type: "function",
                 name: "draw_on_whiteboard",
                 description:
-                  "Draws visual blocks onto the student's whiteboard. Always include valid payload fields: image_reference={frameId,timestampMs,caption}; heading={text,subtitle}; svg_diagram={title,svgMarkup:'<svg viewBox=\"0 0 640 280\">...</svg>'}; diagram/flowchart={title,nodes:[{id,label,sublabel,highlighted}],edges:[{from,to,label}]}; software_illustration={softwareName,panelName,parameters:[{name,value,highlighted}],steps:[]}; table={caption,headers:[],rows:[[]]}; equation={expression,explanation}; example={title,summary,beforeState,afterState}; instruction={stepNumber,text}. For example phases/demos when a matching frameId exists, set clearBoard=true, pass ONLY image_reference in visualEvents (omit activeQuestion and text/diagram blocks), and guide the student by voice.",
+                  "Draws visual blocks onto the student's whiteboard. Always include valid payload fields: image_reference={frameId,timestampMs,caption}; heading={text,subtitle}; svg_diagram={title,svgMarkup:'<svg viewBox=\"0 0 640 280\">...</svg>'}; diagram/flowchart={title,nodes:[{id,label,sublabel,highlighted}],edges:[{from,to,label}]}; software_illustration={softwareName,panelName,parameters:[{name,value,highlighted}],steps:[]}; table={caption,headers:[],rows:[[]]}; equation={expression,explanation}; example={title,summary,beforeState,afterState}; instruction={stepNumber,text}; study_material={materialType:'slides'|'handout'|'notes'|'all',title,summary}. For example phases/demos when a matching frameId exists, set clearBoard=true, pass ONLY image_reference in visualEvents (omit activeQuestion and text/diagram blocks), and guide the student by voice.",
                 parameters: {
                   type: "object",
                   properties: {
@@ -945,7 +950,8 @@ Student input: ${input.studentInput}`;
                               "example",
                               "instruction",
                               "bullet_list",
-                              "recap"
+                              "recap",
+                              "study_material"
                             ]
                           },
                           payload: { type: "object" }

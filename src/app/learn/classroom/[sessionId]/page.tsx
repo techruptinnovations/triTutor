@@ -7,8 +7,10 @@ import { jsonrepair } from "jsonrepair";
 import {
   Camera,
   CheckCircle2,
+  ChevronDown,
   Download,
   Eraser,
+  FileText,
   HelpCircle,
   History,
   Maximize2,
@@ -18,6 +20,7 @@ import {
   PauseCircle,
   Pencil,
   PlayCircle,
+  Presentation,
   Send,
   Square,
   Type,
@@ -102,6 +105,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
   const [pinnedQuestion, setPinnedQuestion] = useState<string | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [materialsOpen, setMaterialsOpen] = useState(false);
   const [pace, setPace] = useState<"slow" | "normal" | "fast">("normal");
   const [pencilActive, setPencilActive] = useState(false);
   const [hasInk, setHasInk] = useState(false);
@@ -1263,6 +1267,45 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             {mins}:{secs} / 30:00
           </span>
 
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setMaterialsOpen((p) => !p)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 font-semibold text-blue-700 transition hover:bg-blue-100"
+              title="Download Slides, Handout, and Study Notes"
+            >
+              <Download size={14} /> Slides &amp; Notes <ChevronDown size={13} />
+            </button>
+            {materialsOpen ? (
+              <div className="absolute right-0 top-10 z-40 w-56 space-y-1 rounded-2xl border border-slate-200 bg-white p-2 text-xs shadow-xl">
+                <a
+                  href={`/api/tutor/sessions/${sessionId}/materials?format=slides`}
+                  download
+                  onClick={() => setMaterialsOpen(false)}
+                  className="flex items-center gap-2 rounded-xl px-3 py-2 font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                >
+                  <Presentation size={14} /> Download Slides (.html)
+                </a>
+                <a
+                  href={`/api/tutor/sessions/${sessionId}/materials?format=handout`}
+                  download
+                  onClick={() => setMaterialsOpen(false)}
+                  className="flex items-center gap-2 rounded-xl px-3 py-2 font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                >
+                  <FileText size={14} /> Download Handout (.html)
+                </a>
+                <a
+                  href={`/api/tutor/sessions/${sessionId}/materials?format=notes`}
+                  download
+                  onClick={() => setMaterialsOpen(false)}
+                  className="flex items-center gap-2 rounded-xl px-3 py-2 font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                >
+                  <Download size={14} /> Download Notes (.md)
+                </a>
+              </div>
+            ) : null}
+          </div>
+
           <button
             type="button"
             onClick={() => window.print()}
@@ -1518,6 +1561,34 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                   <HelpCircle size={13} /> Instructor Q&amp;A History
                 </Link>
               </div>
+              <div className="border-t border-slate-100 pt-2.5">
+                <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Download Study Materials
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <a
+                    href={`/api/tutor/sessions/${sessionId}/materials?format=slides`}
+                    download
+                    className="fw-btn-secondary w-full py-1.5 text-xs"
+                  >
+                    <Presentation size={13} /> Slides (.html)
+                  </a>
+                  <a
+                    href={`/api/tutor/sessions/${sessionId}/materials?format=handout`}
+                    download
+                    className="fw-btn-secondary w-full py-1.5 text-xs"
+                  >
+                    <FileText size={13} /> Handout (.html)
+                  </a>
+                  <a
+                    href={`/api/tutor/sessions/${sessionId}/materials?format=notes`}
+                    download
+                    className="fw-btn-secondary w-full py-1.5 text-xs"
+                  >
+                    <Download size={13} /> Study Notes (.md)
+                  </a>
+                </div>
+              </div>
             </div>
           ) : null}
         </div>
@@ -1593,7 +1664,11 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
 
           {/* Main Whiteboard Blocks */}
           <div className="relative rounded-3xl border border-slate-200/90 bg-white/95 p-6 shadow-sm">
-            <WhiteboardRenderer blocks={visibleBlocks} highlightedTarget={highlightedTarget} />
+            <WhiteboardRenderer
+              blocks={visibleBlocks}
+              highlightedTarget={highlightedTarget}
+              sessionId={sessionId}
+            />
 
             {/* Freehand Sketch Overlay */}
             <canvas

@@ -19,6 +19,7 @@ import {
 import { getPrivateStorage, verifyLocalSignature } from "@/server/storage";
 import { formatRedisError } from "@/lib/redis";
 import { buildLanguageLockDirective, formatLanguageLabel } from "@/shared/language";
+import { studyMaterialService } from "@/server/services/studyMaterial.service";
 import {
   buildSessionFrameUrl,
   classifyFrameKind,
@@ -342,5 +343,61 @@ describe("Visual Event Contract & AI JSON Repair", () => {
     const lock = buildLanguageLockDirective("en");
     expect(lock).toContain("English");
     expect(lock).toContain("Never switch languages");
+  });
+
+  it("normalizes study_material events and generates downloadable notes, handouts, and slides", () => {
+    const events = normalizeVisualEventsList([
+      { type: "study_material", payload: { format: "slides", title: "Weave Slides" } }
+    ]);
+    expect(events).toHaveLength(1);
+    expect(events[0].type).toBe("study_material");
+    if (events[0].type === "study_material") {
+      expect(events[0].payload.materialType).toBe("slides");
+    }
+
+    const bundle = {
+      slug: "weave-intro",
+      title: "Weave Intro <script>alert(1)</script>",
+      subject: "AI Workflows",
+      difficulty: "beginner",
+      estimatedDurationMin: 15,
+      description: "Build structured workflows.",
+      objectives: ["Understand Architect node"],
+      prerequisites: [],
+      knowledge: [
+        {
+          id: "k1",
+          knowledgeType: "workflow",
+          title: "Architect Node",
+          explanation: "Generates structured system prompts.",
+          content: "Outputs JSON schema",
+          softwareName: "Weavy",
+          toolName: "Architect",
+          menuPath: null,
+          keyboardShortcut: null,
+          parameterValues: [{ name: "model", value: "claude", unit: null }],
+          warnings: ["Review prompt before linking"],
+          examples: ["Connect Architect to Image node"],
+          steps: [{ stepNumber: 1, instruction: "Add Architect node", shortcut: null }]
+        }
+      ],
+      frames: [],
+      sessionNotes: [{ role: "tutor", content: "Focus on planning first." }]
+    };
+
+    const notes = studyMaterialService.formatMaterial(bundle, "notes");
+    expect(notes.filename).toBe("weave-intro-notes.md");
+    expect(notes.body).toContain("# Weave Intro <script>alert(1)</script> — Study Notes");
+    expect(notes.body).toContain("Add Architect node");
+
+    const handout = studyMaterialService.formatMaterial(bundle, "handout");
+    expect(handout.filename).toBe("weave-intro-handout.html");
+    expect(handout.body).not.toContain("<script>alert(1)</script>");
+    expect(handout.body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+
+    const slides = studyMaterialService.formatMaterial(bundle, "slides");
+    expect(slides.filename).toBe("weave-intro-slides.html");
+    expect(slides.body).toContain("What You Will Learn");
+    expect(slides.body).toContain("Architect Node");
   });
 });

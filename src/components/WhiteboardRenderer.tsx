@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { AlertCircle, CheckCircle2, Cpu, Layers, Sparkles } from "lucide-react";
+import { AlertCircle, CheckCircle2, Cpu, Download, FileText, Layers, Presentation, Sparkles } from "lucide-react";
 import { BoardBlockSnapshot } from "@/server/services/whiteboard.service";
 import { sanitizeSvgMarkup } from "@/shared/svgSanitizer";
 
@@ -34,10 +34,12 @@ function formatMathExpression(raw: string): string {
 
 export function WhiteboardRenderer({
   blocks,
-  highlightedTarget
+  highlightedTarget,
+  sessionId
 }: {
   blocks: BoardBlockSnapshot[];
   highlightedTarget: string | null;
+  sessionId?: string;
 }) {
   if (blocks.length === 0) {
     return (
@@ -523,6 +525,56 @@ export function WhiteboardRenderer({
                 ) : null}
               </div>
             );
+
+          case "study_material": {
+            const targetSessionId = typeof p.sessionId === "string" ? p.sessionId : sessionId;
+            const targetTopicId = typeof p.topicId === "string" ? p.topicId : undefined;
+            const baseHref = targetSessionId
+              ? `/api/tutor/sessions/${targetSessionId}/materials`
+              : targetTopicId
+                ? `/api/student/topics/${targetTopicId}/materials`
+                : null;
+            const mt = String(p.materialType ?? "all");
+            return (
+              <div key={block.blockId} className={`rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50/80 to-indigo-50/50 p-5 shadow-sm ${ring}`}>
+                <div className="mb-1 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-blue-700">
+                  <Download size={14} />
+                  Downloadable Study Materials
+                </div>
+                <div className="text-base font-extrabold text-slate-900">
+                  {String(p.title ?? "Lesson Study Pack")}
+                </div>
+                {p.summary ? (
+                  <p className="mt-1 text-xs text-slate-600">{String(p.summary)}</p>
+                ) : null}
+                {baseHref ? (
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <a
+                      href={`${baseHref}?format=slides`}
+                      download
+                      className={mt === "slides" ? "fw-btn-primary text-xs" : "fw-btn-secondary text-xs"}
+                    >
+                      <Presentation size={14} /> Slides (.html)
+                    </a>
+                    <a
+                      href={`${baseHref}?format=handout`}
+                      download
+                      className={mt === "handout" ? "fw-btn-primary text-xs" : "fw-btn-secondary text-xs"}
+                    >
+                      <FileText size={14} /> Handout (.html)
+                    </a>
+                    <a
+                      href={`${baseHref}?format=notes`}
+                      download
+                      className={mt === "notes" ? "fw-btn-primary text-xs" : "fw-btn-secondary text-xs"}
+                    >
+                      <Download size={14} /> Study Notes (.md)
+                    </a>
+                  </div>
+                ) : null}
+              </div>
+            );
+          }
 
           default:
             return null;

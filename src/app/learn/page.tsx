@@ -3,7 +3,7 @@
 import Link from "next/link";
 import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Clock, Compass, Search, Sparkles } from "lucide-react";
+import { ArrowRight, Clock, Compass, Download, FileText, Presentation, Search, Sparkles } from "lucide-react";
 import { StudentShell } from "@/components/StudentShell";
 import { apiFetch } from "@/lib/apiClient";
 
@@ -152,6 +152,29 @@ export default function StudentLearnHomePage() {
                         ))}
                       </ul>
                     ) : null}
+                    <div className="mt-4 flex flex-wrap items-center gap-1.5">
+                      <a
+                        href={`/api/student/topics/${t.id}/materials?format=slides`}
+                        download
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                      >
+                        <Presentation size={12} /> Slides
+                      </a>
+                      <a
+                        href={`/api/student/topics/${t.id}/materials?format=handout`}
+                        download
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                      >
+                        <FileText size={12} /> Handout
+                      </a>
+                      <a
+                        href={`/api/student/topics/${t.id}/materials?format=notes`}
+                        download
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                      >
+                        <Download size={12} /> Notes
+                      </a>
+                    </div>
                   </div>
                   <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
                     <span className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
