@@ -39,3 +39,17 @@ TRI Tutor turns private instructor recordings into structured, reviewed educatio
    npm test
    npm run build
    ```
+
+# Command to make a build
+# npm i
+
+# Install pgvector
+# cd /tmp
+# git clone --branch v0.8.7 https://github.com/pgvector/pgvector.git
+# cd pgvector
+# export PG_CONFIG=/Applications/Postgres.app/Contents/Versions/15/bin/pg_config
+# make
+# make install
+
+# Start redis
+# brew services start redis
