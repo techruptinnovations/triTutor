@@ -26,15 +26,24 @@ interface ProbeSummary {
 }
 
 async function probeMedia(videoPath: string): Promise<ProbeSummary> {
-  const { stdout } = await execFileAsync(env.media.ffprobePath, [
-    "-v",
-    "quiet",
-    "-print_format",
-    "json",
-    "-show_format",
-    "-show_streams",
-    videoPath
-  ]);
+  let stdout: string;
+  try {
+    const result = await execFileAsync(env.media.ffprobePath, [
+      "-v",
+      "error",
+      "-print_format",
+      "json",
+      "-show_format",
+      "-show_streams",
+      videoPath
+    ]);
+    stdout = result.stdout;
+  } catch (err) {
+    const fileSize = fs.existsSync(videoPath) ? fs.statSync(videoPath).size : 0;
+    const execErr = err as { stderr?: string; message?: string };
+    const detail = execErr.stderr?.trim() || execErr.message || String(err);
+    throw new Error(`ffprobe failed (${fileSize} bytes): ${detail}`);
+  }
   const data = JSON.parse(stdout) as {
     format?: { duration?: string };
     streams?: Array<{
