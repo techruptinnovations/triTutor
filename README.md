@@ -3,6 +3,7 @@
 TRI Tutor turns private instructor recordings into structured, reviewed educational knowledge and teaches students interactively using real-time voice, a schema-validated teaching whiteboard, guided checks, and teacher escalation.
 
 - **Full Instructor & Student Guide:** See [docs/USER_GUIDE.md](./docs/USER_GUIDE.md).
+- **Production Deployment (Vercel + AWS EC2):** See [docs/DEPLOYMENT_VERCEL_AWS.md](./docs/DEPLOYMENT_VERCEL_AWS.md).
 
 ## Architecture
 - **Web & API (`server.ts`, Next.js App Router):** Admin Portal (`/admin/*`), Student Portal (`/learn/*`), REST APIs (`/api/*`), and real-time classroom WebSocket (`/ws/classroom`).

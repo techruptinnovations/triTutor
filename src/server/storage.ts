@@ -73,8 +73,9 @@ class LocalPrivateStorage implements StorageProvider {
     const ttl = params.expiresInSec ?? 900;
     const exp = Math.floor(Date.now() / 1000) + ttl;
     const sig = signLocalPath(params.key, exp);
+    const baseUrl = env.storage.publicUrl || env.appUrl;
     return {
-      uploadUrl: `${env.appUrl}/api/internal/storage?key=${encodeURIComponent(params.key)}&exp=${exp}&sig=${sig}`,
+      uploadUrl: `${baseUrl}/api/internal/storage?key=${encodeURIComponent(params.key)}&exp=${exp}&sig=${sig}`,
       bucket: this.bucket,
       key: params.key,
       headers: { "Content-Type": params.contentType },
@@ -89,8 +90,9 @@ class LocalPrivateStorage implements StorageProvider {
     const ttl = params.expiresInSec ?? 300;
     const exp = Math.floor(Date.now() / 1000) + ttl;
     const sig = signLocalPath(params.key, exp);
+    const baseUrl = env.storage.publicUrl || env.appUrl;
     return {
-      url: `${env.appUrl}/api/internal/storage?key=${encodeURIComponent(params.key)}&exp=${exp}&sig=${sig}`,
+      url: `${baseUrl}/api/internal/storage?key=${encodeURIComponent(params.key)}&exp=${exp}&sig=${sig}`,
       expiresAt: new Date(exp * 1000).toISOString()
     };
   }

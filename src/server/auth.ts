@@ -19,6 +19,28 @@ export interface AuthPrincipal {
 
 export const SESSION_COOKIE_NAME = "tritutor_session";
 
+export function getSessionCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: env.cookie.sameSite,
+    secure: env.cookie.secure,
+    path: "/",
+    maxAge: env.authTokenTtlSeconds,
+    ...(env.cookie.domain ? { domain: env.cookie.domain } : {})
+  } as const;
+}
+
+export function getClearSessionCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: env.cookie.sameSite,
+    secure: env.cookie.secure,
+    path: "/",
+    maxAge: 0,
+    ...(env.cookie.domain ? { domain: env.cookie.domain } : {})
+  } as const;
+}
+
 function getSecretKey() {
   return new TextEncoder().encode(env.authSecret);
 }

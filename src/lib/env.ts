@@ -14,7 +14,21 @@ export const env = {
     "tritutor-dev-only-secret-change-in-production-32chars-minimum",
   authTokenTtlSeconds: Number(process.env.AUTH_TOKEN_TTL_SECONDS || 86400),
   appUrl: process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000",
+  apiUrl: (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/+$/, ""),
   wsUrl: process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:3001/ws/classroom",
+  corsAllowedOrigins: (process.env.CORS_ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+  cookie: {
+    sameSite: (process.env.COOKIE_SAME_SITE === "none" || process.env.COOKIE_SAME_SITE === "strict"
+      ? process.env.COOKIE_SAME_SITE
+      : "lax") as "lax" | "strict" | "none",
+    secure: process.env.COOKIE_SECURE
+      ? process.env.COOKIE_SECURE === "true"
+      : process.env.NODE_ENV === "production" || process.env.COOKIE_SAME_SITE === "none",
+    domain: process.env.COOKIE_DOMAIN?.trim() || undefined
+  },
   storage: {
     provider: (process.env.STORAGE_PROVIDER || "local") as "s3" | "local",
     region: process.env.AWS_REGION || "us-east-1",
@@ -22,6 +36,7 @@ export const env = {
     accessKeyId: process.env.AWS_ACCESS_KEY_ID || "",
     secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || "",
     endpoint: process.env.AWS_S3_ENDPOINT || undefined,
+    publicUrl: (process.env.STORAGE_PUBLIC_URL || "").replace(/\/+$/, ""),
     localDir: path.resolve(process.cwd(), process.env.LOCAL_STORAGE_DIR || "./storage"),
     maxUploadBytes: Number(process.env.UPLOAD_MAX_BYTES || 524288000)
   },

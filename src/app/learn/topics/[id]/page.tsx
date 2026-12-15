@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, CheckCircle2, Download, FileText, Presentation } from "lucide-react";
 import { StudentShell } from "@/components/StudentShell";
-import { apiFetch } from "@/lib/apiClient";
+import { apiFetch, apiUrl } from "@/lib/apiClient";
 
 export default function StudentTopicDetailPage() {
   const params = useParams<{ id: string }>();
@@ -73,21 +73,21 @@ export default function StudentTopicDetailPage() {
             </p>
             <div className="mt-4 flex flex-wrap gap-2.5">
               <a
-                href={`/api/student/topics/${t.id}/materials?format=slides`}
+                href={apiUrl(`/api/student/topics/${t.id}/materials?format=slides`)}
                 download
                 className="fw-btn-secondary text-xs"
               >
                 <Presentation size={14} /> Download Slides (.html)
               </a>
               <a
-                href={`/api/student/topics/${t.id}/materials?format=handout`}
+                href={apiUrl(`/api/student/topics/${t.id}/materials?format=handout`)}
                 download
                 className="fw-btn-secondary text-xs"
               >
                 <FileText size={14} /> Download Handout (.html)
               </a>
               <a
-                href={`/api/student/topics/${t.id}/materials?format=notes`}
+                href={apiUrl(`/api/student/topics/${t.id}/materials?format=notes`)}
                 download
                 className="fw-btn-secondary text-xs"
               >

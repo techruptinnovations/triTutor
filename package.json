@@ -10,6 +10,7 @@
     "worker": "tsx watch worker/index.ts",
     "worker:prod": "node dist/worker/index.js",
     "build": "prisma generate && next build && tsc -p tsconfig.worker.json",
+    "build:web": "prisma generate && next build",
     "start": "node scripts/start.mjs",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",

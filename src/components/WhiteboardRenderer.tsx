@@ -2,6 +2,7 @@
 
 import React from "react";
 import { AlertCircle, CheckCircle2, Cpu, Download, FileText, Layers, Presentation, Sparkles } from "lucide-react";
+import { apiUrl } from "@/lib/apiClient";
 import { BoardBlockSnapshot } from "@/server/services/whiteboard.service";
 import { sanitizeSvgMarkup } from "@/shared/svgSanitizer";
 
@@ -479,7 +480,7 @@ export function WhiteboardRenderer({
                   <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-950">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
-                      src={String(p.signedUrl)}
+                      src={apiUrl(String(p.signedUrl))}
                       alt={String(p.caption ?? "Video software frame")}
                       className="max-h-[70vh] w-full object-contain"
                     />
@@ -530,9 +531,9 @@ export function WhiteboardRenderer({
             const targetSessionId = typeof p.sessionId === "string" ? p.sessionId : sessionId;
             const targetTopicId = typeof p.topicId === "string" ? p.topicId : undefined;
             const baseHref = targetSessionId
-              ? `/api/tutor/sessions/${targetSessionId}/materials`
+              ? apiUrl(`/api/tutor/sessions/${targetSessionId}/materials`)
               : targetTopicId
-                ? `/api/student/topics/${targetTopicId}/materials`
+                ? apiUrl(`/api/student/topics/${targetTopicId}/materials`)
                 : null;
             const mt = String(p.materialType ?? "all");
             return (

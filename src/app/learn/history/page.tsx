@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { Download, FileText, Presentation } from "lucide-react";
 import { StudentShell } from "@/components/StudentShell";
-import { apiFetch } from "@/lib/apiClient";
+import { apiFetch, apiUrl } from "@/lib/apiClient";
 
 export default function StudentHistoryPage() {
   const { data } = useQuery({
@@ -54,7 +54,7 @@ export default function StudentHistoryPage() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <a
-                    href={`/api/tutor/sessions/${s.id}/materials?format=slides`}
+                    href={apiUrl(`/api/tutor/sessions/${s.id}/materials?format=slides`)}
                     download
                     className="fw-btn-secondary px-2.5 py-1.5 text-xs"
                     title="Download Slides"
@@ -62,7 +62,7 @@ export default function StudentHistoryPage() {
                     <Presentation size={13} /> Slides
                   </a>
                   <a
-                    href={`/api/tutor/sessions/${s.id}/materials?format=handout`}
+                    href={apiUrl(`/api/tutor/sessions/${s.id}/materials?format=handout`)}
                     download
                     className="fw-btn-secondary px-2.5 py-1.5 text-xs"
                     title="Download Handout"
@@ -70,7 +70,7 @@ export default function StudentHistoryPage() {
                     <FileText size={13} /> Handout
                   </a>
                   <a
-                    href={`/api/tutor/sessions/${s.id}/materials?format=notes`}
+                    href={apiUrl(`/api/tutor/sessions/${s.id}/materials?format=notes`)}
                     download
                     className="fw-btn-secondary px-2.5 py-1.5 text-xs"
                     title="Download Study Notes"

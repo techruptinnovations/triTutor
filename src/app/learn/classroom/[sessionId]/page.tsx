@@ -33,7 +33,7 @@ import {
 import { BrandLogo } from "@/components/BrandLogo";
 import { RoleGate } from "@/components/RoleGate";
 import { WhiteboardRenderer } from "@/components/WhiteboardRenderer";
-import { apiFetch } from "@/lib/apiClient";
+import { apiFetch, apiUrl } from "@/lib/apiClient";
 import { BoardBlockSnapshot } from "@/server/services/whiteboard.service";
 import { buildLanguageLockDirective } from "@/shared/language";
 import { PersistedVisualEvent, VoiceSessionState } from "@/shared/visualContract";
@@ -1530,7 +1530,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
             {materialsOpen ? (
               <div className="absolute right-0 top-10 z-40 w-56 space-y-1 rounded-2xl border border-slate-200 bg-white p-2 text-xs shadow-xl">
                 <a
-                  href={`/api/tutor/sessions/${sessionId}/materials?format=slides`}
+                  href={apiUrl(`/api/tutor/sessions/${sessionId}/materials?format=slides`)}
                   download
                   onClick={() => setMaterialsOpen(false)}
                   className="flex items-center gap-2 rounded-xl px-3 py-2 font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
@@ -1538,7 +1538,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                   <Presentation size={14} /> Download Slides (.html)
                 </a>
                 <a
-                  href={`/api/tutor/sessions/${sessionId}/materials?format=handout`}
+                  href={apiUrl(`/api/tutor/sessions/${sessionId}/materials?format=handout`)}
                   download
                   onClick={() => setMaterialsOpen(false)}
                   className="flex items-center gap-2 rounded-xl px-3 py-2 font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
@@ -1546,7 +1546,7 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                   <FileText size={14} /> Download Handout (.html)
                 </a>
                 <a
-                  href={`/api/tutor/sessions/${sessionId}/materials?format=notes`}
+                  href={apiUrl(`/api/tutor/sessions/${sessionId}/materials?format=notes`)}
                   download
                   onClick={() => setMaterialsOpen(false)}
                   className="flex items-center gap-2 rounded-xl px-3 py-2 font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
@@ -1818,21 +1818,21 @@ function ClassroomInner({ sessionId }: { sessionId: string }) {
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <a
-                    href={`/api/tutor/sessions/${sessionId}/materials?format=slides`}
+                    href={apiUrl(`/api/tutor/sessions/${sessionId}/materials?format=slides`)}
                     download
                     className="fw-btn-secondary w-full py-1.5 text-xs"
                   >
                     <Presentation size={13} /> Slides (.html)
                   </a>
                   <a
-                    href={`/api/tutor/sessions/${sessionId}/materials?format=handout`}
+                    href={apiUrl(`/api/tutor/sessions/${sessionId}/materials?format=handout`)}
                     download
                     className="fw-btn-secondary w-full py-1.5 text-xs"
                   >
                     <FileText size={13} /> Handout (.html)
                   </a>
                   <a
-                    href={`/api/tutor/sessions/${sessionId}/materials?format=notes`}
+                    href={apiUrl(`/api/tutor/sessions/${sessionId}/materials?format=notes`)}
                     download
                     className="fw-btn-secondary w-full py-1.5 text-xs"
                   >
